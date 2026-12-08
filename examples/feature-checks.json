@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "domain": "generic",
+  "platform": "codex",
+  "workflow": "feature",
+  "request": "Update the supplied synthetic stockStatus function: the string 'backorder' must return 'Available on back order'; true must return 'In stock'; false and every unknown status must return 'Out of stock'. Preserve the exported function name. Propose replacements only for examples/fixtures/stock-status.mjs; keep examples/fixtures/stock-status.check.mjs unchanged. The test file is supplied as check context. Run only the explicitly configured stock-status check against the candidate and distinguish its result from complete acceptance coverage. This is a standalone JavaScript fixture, with no Adobe Commerce runtime or external integrations.",
+  "scope": {
+    "paths": ["examples/fixtures/stock-status.mjs", "examples/fixtures/stock-status.check.mjs"],
+    "writePaths": ["examples/fixtures/stock-status.mjs"],
+    "environment": "local"
+  },
+  "authorization": {
+    "applicationChanges": true,
+    "testExecution": true
+  },
+  "checks": [
+    {
+      "id": "stock-status",
+      "command": ["node", "--test", "examples/fixtures/stock-status.check.mjs"],
+      "timeoutSeconds": 15
+    }
+  ],
+  "security": {
+    "assessment": "not-required",
+    "reason": "The synthetic presentation-only function has no data access, output rendering, or external trust boundary.",
+    "areas": []
+  },
+  "budget": {
+    "maxTaskDispatches": 12,
+    "maxToolCallsPerTask": 3,
+    "maxReworkRounds": 0
+  }
+}

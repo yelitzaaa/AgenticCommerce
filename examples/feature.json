@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "domain": "adobe-commerce",
+  "platform": "codex",
+  "workflow": "feature",
+  "request": "Add a bounded, accessible stock-status label to a synthetic Commerce product page. Verify the actual project and runtime before proposing implementation.",
+  "scope": {
+    "paths": ["src"],
+    "environment": "local"
+  },
+  "authorization": {
+    "applicationChanges": true,
+    "testExecution": false
+  },
+  "security": {
+    "assessment": "unknown",
+    "reason": "Project evidence has not yet established the data and trust boundaries.",
+    "areas": []
+  },
+  "budget": {
+    "maxTaskDispatches": 16,
+    "maxReworkRounds": 2
+  }
+}

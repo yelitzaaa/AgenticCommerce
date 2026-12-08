@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "domain": "generic",
+  "platform": "codex",
+  "workflow": "review",
+  "request": "Review the supplied request validation code for actionable correctness problems. Cite exact source lines. Do not implement fixes or claim tests were executed.",
+  "scope": {
+    "paths": ["src/contracts.mjs"],
+    "environment": "local"
+  },
+  "authorization": {
+    "applicationChanges": false,
+    "testExecution": false
+  },
+  "security": {
+    "assessment": "required",
+    "reason": "Request validation processes untrusted input and controls declared action scope.",
+    "areas": ["untrusted-input"]
+  },
+  "budget": {
+    "maxTaskDispatches": 3,
+    "maxReworkRounds": 0
+  }
+}

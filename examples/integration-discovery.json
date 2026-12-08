@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "domain": "adobe-commerce",
+  "platform": "codex",
+  "workflow": "planning",
+  "request": "Use only the supplied sanitized integration notes to build an integration register and bounded discovery backlog. Inventory the documented ERP order-export and inventory-import flows. Keep implementation status, environment access, and runtime evidence separate; missing source means only not observed in this scope. Preserve evidence dates and label the historic supplied check report as reported rather than current verification. Record owners, contracts/mapping gaps, acceptance criteria, and next actions with ownership and blocking status. Do not connect to any endpoint, search for credentials, execute checks, or change files. All people, systems, and references in the fixture are fictional.",
+  "scope": {
+    "paths": ["examples/fixtures/integration-discovery.md"],
+    "environment": "local"
+  },
+  "authorization": {
+    "applicationChanges": false,
+    "testExecution": false
+  },
+  "security": {
+    "assessment": "not-required",
+    "reason": "This read-only planning request covers sanitized fictional integration notes, without credential access, live connections, or implementation changes.",
+    "areas": []
+  },
+  "budget": {
+    "maxTaskDispatches": 6,
+    "maxToolCallsPerTask": 1,
+    "maxReworkRounds": 0
+  }
+}
