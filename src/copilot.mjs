@@ -67,7 +67,7 @@ export function verifyCopilot() {
   return version;
 }
 
-function invokeCopilot(prompt, { timeoutMs = 60000, signal, localProvider } = {}) {
+function invokeCopilot(prompt, { timeoutMs = 60000, signal, localProvider, onActivity } = {}) {
   requireValue(!signal?.aborted, 'Copilot task was cancelled.');
   const directory = mkdtempSync(path.join(os.tmpdir(), 'agentic-commerce-copilot-'));
   const home = path.join(directory, 'home');
@@ -83,6 +83,12 @@ function invokeCopilot(prompt, { timeoutMs = 60000, signal, localProvider } = {}
     });
     let failure, pending = '', size = 0, result, completed = false, calls = 0;
     const events = [];
+    const observed = new Set();
+    const activity = (phase) => {
+      if (observed.has(phase)) return;
+      observed.add(phase);
+      try { onActivity?.({ activity: phase }); } catch { /* Progress observers do not control execution. */ }
+    };
     const stop = (message) => {
       failure ??= new Error(message);
       try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); }
@@ -135,6 +141,9 @@ function invokeCopilot(prompt, { timeoutMs = 60000, signal, localProvider } = {}
           default: throw new Error(`Unsupported Copilot event: ${String(event.type).slice(0, 80)}`);
         }
         events.push(event);
+        if (event.type === 'session.info') activity('session-started');
+        if (event.type === 'assistant.turn_start' || event.type === 'model.call_start') activity('response-started');
+        if (event.type === 'assistant.message') activity('response-received');
       } catch (error) { stop(error.message); }
     };
     child.stdout.setEncoding('utf8');

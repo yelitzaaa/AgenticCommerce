@@ -19,6 +19,9 @@ export function renderSummary(record) {
   if (!record.snapshotCurrent) lines.push('Historical evidence: the checkout has changed. Start a fresh run for current review or application.');
   if (record.applicationStatus) lines.push(`Application: ${record.applicationStatus}`);
   if (record.error) lines.push(`Stopped: ${record.error}`);
+  const gaps = (record.results ?? []).filter((result) => result.outcome === 'blocked');
+  if (record.executionStatus === 'completed' && gaps.length) lines.push(
+    `Open prerequisites: ${gaps.map((result) => labels[result.stage] ?? result.stage).join(', ')}. Discovery analysis completed; implementation readiness remains unresolved.`);
   lines.push(formatProgress({ type: 'execution.finished', status: record.executionStatus,
     totals: record.usage ?? { reportedTasks: 0, inputTokens: 0, outputTokens: 0 }, dispatches: record.budget?.usedTaskDispatches ?? 0 }));
   if (record.integrations) lines.push(`Integrations: ${record.integrations.integrationCount} systems, ${record.integrations.flowCount} flows, ${record.integrations.blockingActions} blocking actions, ${record.integrations.unknowns} unknowns. Access/runtime states are supplied reports; live checks have not run.`);
@@ -139,6 +142,7 @@ export function presentReport(record, { mode = 'auto', write = (text) => process
     return { destination: 'terminal', bytes };
   }
   const file = saveReport(record, body);
-  write(`${renderSummary(record)}\nFull report saved: ${displayPath(file)}\nRead in the terminal: commerce report --output terminal\n`);
+  const quotedRepository = "'" + record.repository.replaceAll("'", "'\\''") + "'";
+  write(`${renderSummary(record)}\nFull report saved: ${displayPath(file)}\nRead in the terminal: commerce report --output terminal --repo ${quotedRepository} --run ${record.runId}\n`);
   return { destination: 'file', file, bytes };
 }

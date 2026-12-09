@@ -6,7 +6,7 @@ Start with integration discovery or a small review. A development run proposes a
 
 ## Friendly commands
 
-For a presentation or rehearsal, start with `commerce demo`: it prepares a fresh fictional Git checkout and workflow preview without model calls. Follow its printed commands, or use the [presenter walkthrough](demo.md).
+For a presentation or rehearsal, start with `commerce demo`: it prepares a fresh fictional Git checkout, then offers guided discovery, a preview without model calls, or finish. Guided discovery continues in the same command and asks before starting real agents. Use `commerce demo --preview` to prepare and preview without questions or inference. See the [presenter walkthrough](demo.md).
 
 From the AgenticCommerce checkout, add its executable to this terminal's PATH:
 
@@ -18,6 +18,8 @@ commerce adobe discovery
 You can start discovery directly. If the terminal has no configured project, it asks for the Commerce checkout, preferred AI platform (Codex by default), and files or folders to include, then resumes discovery. Choose a small module or sanitized project/integration notes. Setup expands chosen folders into an exact file list, shows exclusions and scope, and asks before saving. Source remains limited to 64 KiB including applicable `AGENTS.md`. `commerce setup` is also available separately to prepare or update a profile. No package, global command, or shell profile is installed; repeat the PATH export in a new terminal, or invoke `/path/to/AgenticCommerce/bin/commerce` directly.
 
 Your setup lives in the Commerce checkout's Git metadata. It stores the platform and exact readable files, without credentials or application/test authorization. Newly added files are not included automatically; rerun setup or explicitly select a new scope with repeated `--file` options. A remembered file that becomes a directory is rejected until setup is updated. Applicable repository guidance is also shown before confirmation. File contents can change between runs; each run takes a fresh snapshot.
+
+The demo runs against its generated checkout directly and prints follow-up commands with an explicit `--repo` path. Those commands work from any folder. Ordinary commands without `--repo` use the current checkout, not the most recently created demo. Creating a demo does not configure the AgenticCommerce source repository as your Commerce project.
 
 After setup, run later commands from the Commerce checkout:
 
@@ -36,7 +38,7 @@ commerce report
 
 ```text
 $ commerce adobe discovery
-What should discovery focus on? [project and integrations]: Prepare for the ERP handover
+What should discovery focus on? [e.g. project and integrations]: Prepare for the ERP handover
 Which integrations should we examine? (ERP, PIM, WMS; Enter if unknown): ERP order export and inventory import
 Any known gaps or questions? (access, mappings, owners; Enter to skip): Who owns retries? Has sandbox access been approved?
 ...approved source, permissions, stage count, turn budget, and deadline...
@@ -61,6 +63,16 @@ commerce report --output file
 ```
 
 `commerce status` shows execution/application status and token coverage. Reports remain readable after checkout changes, with a historical-evidence label; stale evidence cannot authorize application. `--run <run-id>` selects an earlier saved run without entering a filesystem path. A new friendly run becomes the latest even if it fails; there is no fallback to an older candidate.
+
+Before confirmation, the terminal lists every planned step with its worker role, skills, available tools and expected artifacts. During execution, it shows actual worker turns, tool calls, artifact saves, step outcomes and reported token usage. Available tools are permissions; only displayed tool-call events establish that a tool was invoked.
+
+Each step and the total route include rough time ranges based on stage type and scoped source size. These are uncalibrated estimates, not guarantees or measured model speed. The friendly commands choose a total deadline from the upper estimate plus 30 seconds, bounded to 300–600 seconds. Each step has a separate 180-second default deadline, bounded by the remaining run time. For example, `commerce adobe discovery --repo "$commerce_repo" --timeout-seconds 600 --step-timeout-seconds 240` allows at most four minutes for a step and ten minutes overall. The preview warns when an estimate exceeds a selected deadline. Native session/response activity events, approved tool targets and actual step durations help distinguish the planned goal, observable activity and waiting for a result. Model reasoning and raw response text are not displayed.
+
+In an interactive terminal, human output uses bordered sections and reveals lines with a short pause. A loading indicator shows elapsed waiting time during platform checks, worker turns and tool calls, and stops on completion, failure or cancellation. Add `--no-animate` to remove the pauses and spinner, for example `commerce demo --no-animate`. This does not simulate agent work or stream model tokens. Pipes and JSON remain plain and immediate, with usage/progress on stderr.
+
+During execution, each step has a bordered `STEP 1/5 · RUNNING` heading. Worker turns, tool calls, tokens and the outcome stay beneath it; live activity updates one loading line. Use `--verbose` on discovery or demo for the full runtime log, or `--no-animate` for static activity.
+
+Discovery continues through the work plan and security review when a worker returns valid artifacts identifying missing prerequisites. The terminal labels these as prerequisite gaps; the saved worker outcome remains `blocked`. The completed discovery reports quality `findings` and keeps gaps open for follow-up. This does not authorize implementation. Missing/invalid artifacts, execution failures and exceeded limits still stop a run; review/fix/feature blockers retain their stopping behavior.
 
 After reviewing a feature/fix report and its saved patch:
 
@@ -199,7 +211,9 @@ node bin/agentic-commerce.mjs run "$workflow_request" --repo "$commerce_repo" --
 
 Progress and reported token consumption stay visible on **stderr**, while stdout contains the JSON result. Input tokens include prompts, skills, source, and history; separate per-skill usage and billing costs are unavailable. Missing usage is labelled unavailable or partial. A tool continuation consumes another model turn and task dispatch.
 
-The default run deadline is 180 seconds; this example selects 300. The maximum is 600 seconds, with a 60-second deadline per task across its model/tool turns. Ctrl+C cancels execution. Dispatch budgets bound turns, not tokens or money. Keep room for tool continuations and an extra security stage when security is `required` or `unknown`. Automatic retries and rework are not implemented; use `maxReworkRounds: 0`.
+The advanced `run` command's default total deadline is 180 seconds; this example selects 300. The maximum total is 600 seconds. Each step defaults to 180 seconds across all its model/tool turns; use `--step-timeout-seconds` to change that limit up to 600 seconds. The effective step deadline is always bounded by the remaining total run time. An estimate is informational and does not stop a step by itself. Ctrl+C cancels execution. Dispatch budgets bound turns, not tokens or money. Keep room for tool continuations and an extra security stage when security is `required` or `unknown`. Automatic retries and rework are not implemented; use `maxReworkRounds: 0`.
+
+Startup capability probes keep their own short timeouts. They can exceed an unusually short selected run budget before the executor checks the elapsed time and prevents worker dispatch.
 
 ## 5. Read the saved evidence
 
@@ -346,6 +360,7 @@ Application requires a matching saved chain/snapshot, clear candidate-stage resu
 
 | Symptom | Next step |
 | --- | --- |
+| `Project is not set up` after creating a demo | Use the printed command containing `--repo` and the demo checkout. Without it, the command targets your current checkout. `commerce demo` can also start guided discovery directly. |
 | `Execution scope must list individual files` | Replace directories with the relevant existing file paths. |
 | Missing/excluded context or more than 64 KiB | Check paths relative to the Commerce root, Git inclusion, applicable `AGENTS.md` size, and supplied file sizes; narrow the scope. |
 | Dispatch budget exhausted | Count planned stages, security, and tool continuations; narrow the task or adjust the explicit budget, then start a fresh run. |

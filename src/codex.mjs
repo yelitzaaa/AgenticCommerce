@@ -43,7 +43,7 @@ export function verifyCodex() {
   return version;
 }
 
-export function runCodex(input, { capabilities, timeoutMs = 60000, signal } = {}) {
+export function runCodex(input, { capabilities, timeoutMs = 60000, signal, onActivity } = {}) {
   requireValue(capabilities?.model && capabilities.catalogRevision === digest(JSON.stringify(capabilities.catalog)), 'Missing or changed verified model capability profile.');
   requireValue(!signal?.aborted, 'Codex task was cancelled.');
   const directory = mkdtempSync(path.join(os.tmpdir(), 'agentic-commerce-worker-'));
@@ -60,6 +60,12 @@ export function runCodex(input, { capabilities, timeoutMs = 60000, signal } = {}
     let completed = false;
     let usage = null;
     const events = [];
+    const observed = new Set();
+    const activity = (phase) => {
+      if (observed.has(phase)) return;
+      observed.add(phase);
+      try { onActivity?.({ activity: phase }); } catch { /* Progress observers do not control execution. */ }
+    };
     const stop = (message) => {
       failure ??= new Error(message);
       try {
@@ -91,6 +97,9 @@ export function runCodex(input, { capabilities, timeoutMs = 60000, signal } = {}
         }
         if (event.type === 'turn.completed') { completed = true; usage = event.usage ?? null; }
         events.push(event);
+        if (event.type === 'thread.started') activity('session-started');
+        if (event.type === 'turn.started') activity('response-started');
+        if (event.type === 'item.completed' && event.item.type === 'agent_message') activity('response-received');
       } catch (error) { stop(error.message); }
     };
     child.stdout.setEncoding('utf8');

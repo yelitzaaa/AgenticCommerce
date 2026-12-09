@@ -10,9 +10,16 @@ AgenticCommerce takes a bounded development request through the relevant special
 
 Requires Node.js 22 or newer and Git. There are no dependencies to install.
 
-Presenting the repository? Run `commerce demo` after the PATH setup below to create a fictional project and preview its workflow without model calls. The [presenter walkthrough](docs/demo.md) includes a five-minute script, an optional live run/change proposal, and a saved-report fallback.
+Presenting the repository? Start the guided terminal demo:
 
-From this checkout, enable the friendly command for your current terminal and start discovery:
+```bash
+export PATH="$PWD/bin:$PATH"
+commerce demo
+```
+
+It creates a fictional project, then offers guided discovery, a preview without model calls, or finish. Guided discovery asks a few questions and shows the scope before asking for permission to use real agents. The command uses the demo project directly; you do not need to change folders. To create and preview it immediately without questions, use `commerce demo --preview`. The [presenter walkthrough](docs/demo.md) includes a five-minute script, an optional live run/change proposal, and a saved-report fallback.
+
+To use your own Commerce project, enable the friendly command from this checkout and start discovery setup:
 
 ```bash
 export PATH="$PWD/bin:$PATH"
@@ -20,6 +27,8 @@ commerce adobe discovery
 ```
 
 The terminal asks for your Commerce checkout, AI platform, and a small approved source scope when setup is missing. It then asks what discovery should focus on, which integrations matter, and what gaps or questions you already know about. Review the scope, permissions, and platform usage notice before starting agents. On later runs, use the command from your Commerce checkout; `commerce setup` remains available to change remembered setup.
+
+Demo follow-up commands include `--repo` with the generated checkout, so you can run them from any folder. Without `--repo`, ordinary commands use your current checkout; they do not select the last demo automatically.
 
 Results appear in the terminal when short. Longer reports are saved as private Markdown under the run's Git metadata, with a summary and file path printed in the terminal. You can read the latest report again or choose where it appears:
 
@@ -32,6 +41,12 @@ commerce report --output file
 Discovery answers are saved as unverified user-reported context, not proof of access or runtime health. Never enter passwords or keys. `commerce adobe review`, `commerce adobe fix`, and `commerce adobe feature` use the same engine; fix/feature asks for a description if omitted, selects replacement files for that run, and saves an unapplied proposal. `commerce status` and `commerce apply --check` use the latest saved friendly run. Setup changes only local Git metadata; it stores no credentials or test/write authorization. The PATH setting lasts for this terminal; no package or global command is installed.
 
 For a no-model preview after setup, use `commerce adobe discovery --preview`. Preview and automation modes (`--yes` or `--json`) do not ask discovery questions or start inline setup; configure the project first. `--output auto|terminal|file` controls human reports on workflow runs and `commerce report`; it cannot be combined with `--json`.
+
+Before execution, the terminal lists every planned step, worker role, skill, available tool, and expected artifact. During execution, it shows actual worker turns, broker tool calls, saved artifacts, step outcomes, and reported token usage. Available tools are listed separately from tools actually called.
+
+Each step also shows a **rough, uncalibrated time range**, calculated from its type and the approved source size. These estimates are separate from hard deadlines. The friendly commands choose a total run deadline from the estimated upper range plus 30 seconds, bounded to 300–600 seconds; each step defaults to a 180-second deadline within the remaining run time. Override these with `--timeout-seconds 600 --step-timeout-seconds 240`. A timing notice appears when an estimated upper range exceeds the selected budget. Live activity reports validated model session/response events and approved source targets for tool calls; step completion reports actual elapsed time. No model reasoning or response text is printed by these activity events.
+
+Interactive terminal output uses bordered sections and a short line-by-line reveal. Each running step gets a clear numbered heading, worker and timing; native activity updates one loading line with elapsed time. Tool calls, tokens and the step outcome stay beneath that heading. Add `--verbose` to discovery or demo for the full runtime log, or `--no-animate` for immediate, static activity. Pipes and JSON output remain plain and immediate; token/progress messages stay on stderr.
 
 For a complete walkthrough against your own checkout, see [Use the Adobe Commerce workflow](docs/adobe-commerce-workflow.md): platform setup, request templates, integration discovery, token reporting, configured checks, and reviewed patch application.
 
@@ -134,7 +149,7 @@ Execution supports `planning`, `review`, and `feature`/`fix` patch proposals. Un
 
 Every role receives a frozen source bundle and exact prerequisite artifact revisions. The adapter uses a fresh working directory, disables native tools and ambient customization, and first probes the effective native model tool roster against an unauthenticated local endpoint. Any exposed native tool blocks execution. The probe and real worker use the same explicit model and bundled model metadata. The portable broker handles only the task's separately declared tools. Model selection defaults to the bundled catalog's highest-priority entry; `--model <bundled-model-id>` selects another entry only if it passes the capability check.
 
-The default run deadline is 180 seconds, with at most 60 seconds per task; use `--timeout-seconds` to set a run deadline up to 600 seconds. Dispatch counts are enforced, token usage is recorded when reported, and the orchestrator never retries. Ctrl+C cancels the active worker. Existing saved CLI authentication is used for Codex; provider keys and other ambient credentials are not forwarded through its worker environment. Normal platform usage applies to real worker calls; capability probes make no external model call.
+The advanced `run` command defaults to a 180-second total deadline. `--timeout-seconds` sets it up to 600 seconds, and `--step-timeout-seconds` sets each step's deadline (default 180 seconds, maximum 600), always bounded by the remaining run time. Friendly commands calculate their default total deadline as described above. Dispatch counts are enforced, token usage is recorded when reported, and the orchestrator never retries. Ctrl+C cancels the active worker. Existing saved CLI authentication is used for Codex; provider keys and other ambient credentials are not forwarded through its worker environment. Normal platform usage applies to real worker calls; capability probes make no external model call.
 
 During `run`, stderr shows each agent's loaded skills, reported input/output tokens after every model turn, running totals, and a final summary even on failure or cancellation. Tool continuations count as separate model turns. Missing reports appear as unavailable, and incomplete totals are labelled partial with the number of reported turns. Input usage includes the prompt, selected skills, source context, and history; the providers do not supply a separate token breakdown per skill. These are reported token counts, not billing costs or estimates. Stdout remains the JSON run result. Planning and catalog commands make no model calls.
 
@@ -241,7 +256,7 @@ Handled failures restore only files still equal to this application's own output
 
 The saved `.patch` also remains available for manual review or Git tooling. Git patches preserve the executable bit; full filesystem permission bits during manual `git apply` depend on Git and the applying process's umask.
 
-The saved run's `execution/` directory contains selected source contents, task inputs, result artifacts, usage, and an atomic `state.json` with ordered events. Keep these files local. A blocker stops downstream dispatch, and a changed repository invalidates the run. Interrupted runs cannot be restarted automatically; generate a new run. Findings cannot trigger fixes.
+The saved run's `execution/` directory contains selected source contents, task inputs, result artifacts, usage, and an atomic `state.json` with ordered events. Keep these files local. In discovery/planning, validated blocked artifacts carry unresolved prerequisites into the remaining analysis, including the work plan and security review. The original blocked outcomes remain saved; the run completes with quality `findings`, without claiming implementation readiness. Missing/invalid artifacts, failed checks, execution errors, deadlines, budgets, cancellation, and blockers in review/feature/fix still stop dispatch. A changed repository invalidates the run. Interrupted runs cannot be restarted automatically; generate a new run. Findings cannot trigger fixes.
 
 Check whether a saved plan still matches its workspace:
 

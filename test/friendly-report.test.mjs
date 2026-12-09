@@ -48,6 +48,21 @@ test('summary uses shared usage formatting for complete, partial, unavailable, a
   assert.match(renderSummary(record), /0 input \+ 0 output = 0 total \(2\/2 turns reported\)/);
 });
 
+test('completed discovery highlights unresolved prerequisites and preserves blocked worker outcomes', (t) => {
+  const record = fixture(t);
+  record.qualityOutcome = 'findings';
+  record.results[0].stage = 'design';
+  record.results[0].outcome = 'blocked';
+  const body = renderReport(record);
+  assert.match(body, /Status: completed \| quality: findings/);
+  assert.match(body, /Open prerequisites: Technical design/);
+  assert.match(body, /implementation readiness remains unresolved/);
+  assert.match(body, /Outcome: blocked/);
+  assert.match(body, /Question: Who owns the integration/);
+  record.executionStatus = 'blocked';
+  assert.doesNotMatch(renderSummary(record), /Discovery analysis completed/);
+});
+
 test('small reports show all artifacts, findings, citations, questions, and limitations without writing files', (t) => {
   const record = fixture(t);
   record.applicationStatus = 'ready';
@@ -110,6 +125,7 @@ test('automatic output enforces the exact 6000 UTF-8 byte boundary', (t) => {
   assert.match(rendered.output, /Full report saved: "/);
   assert.ok(rendered.output.includes(JSON.stringify(rendered.file)));
   assert.match(rendered.output, /commerce report --output terminal/);
+  assert.ok(rendered.output.includes(`--repo '${record.repository}' --run ${record.runId}`), 'The follow-up command stays bound to this checkout and saved run');
   artifact(record, '界'.repeat(1900));
   assert.ok(renderReport(record).length < 6000);
   assert.ok(Buffer.byteLength(renderReport(record)) > 6000);

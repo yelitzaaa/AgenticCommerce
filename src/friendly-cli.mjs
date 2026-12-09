@@ -8,16 +8,19 @@ import { requireCopilotAuthentication } from './copilot.mjs';
 import { requireValue } from './contracts.mjs';
 import { createDemoProject } from './demo-project.mjs';
 import { executePlan } from './executor.mjs';
+import { createExecutionDisplay } from './execution-display.mjs';
 import { presentReport, renderSummary } from './friendly-report.mjs';
 import { createPlan } from './planner.mjs';
 import { expandScope, latestRun, loadProject, projectRoot, resolveRun, saveLatestRun, saveProject } from './project-profile.mjs';
 import { digest, snapshotRepository } from './snapshot.mjs';
 import { inspectPlan, loadExecution, loadPlan, savePlan } from './store.mjs';
-import { formatProgress } from './terminal.mjs';
+import { formatDuration, formatExecutionPlan } from './terminal.mjs';
+import { createTerminalUI } from './terminal-ui.mjs';
+import { DEFAULT_STEP_TIMEOUT_MS, estimateExecution, stepTiming } from './timing.mjs';
 
 const help = `Commerce — Adobe Commerce workflows
 
-  commerce demo                          Create a fictional project and preview its workflow
+  commerce demo                          Open a guided fictional-project demonstration
   commerce setup                         Remember your checkout, platform and source scope
   commerce adobe discovery               Discover project facts and integration gaps
   commerce adobe review ["focus"]         Review approved source
@@ -38,11 +41,18 @@ Interactive discovery asks for your project setup, focus, integrations and known
 --yes accepts the displayed scope without prompting; fix/feature still require explicit --write.
 --run <run-id> selects an earlier run for status/report/apply.
 --model <id> and --timeout-seconds <1..600> select execution settings.
+--step-timeout-seconds <1..600> sets each step's deadline (default 180s).
+The default run deadline follows the rough estimate, from 300s up to 600s.
+--no-animate disables the line-by-line terminal reveal. Pipes and JSON are always immediate.
+Live runs show each worker, loaded skills, available tools and actual tool calls.
+Interactive runs separate steps with bordered headings and show live activity on one loading line.
+--verbose keeps the full runtime log. --no-animate shows immediate, static activity instead.
+commerce demo --preview creates a demo and previews it without questions or model calls.
 Codex is the default. Copilot authenticated execution and Claude native/auth compatibility remain unverified.
 No project checks run through these shortcuts; advanced requests can configure them separately.
 `;
 const platforms = ['codex', 'copilot', 'claude'];
-const clean = (value) => String(value).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+const clean = (value) => String(value).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
 const displayPath = (value) => JSON.stringify(value);
 const mutation = (action) => ['fix', 'feature'].includes(action);
 const labels = { profile: 'Project and integration discovery', requirements: 'Requirements', design: 'Technical design',
@@ -110,25 +120,35 @@ export async function runCommerce(argv, { cwd = process.cwd(), input = process.s
     help: { type: 'boolean', short: 'h' }, repo: { type: 'string' }, platform: { type: 'string' },
     file: { type: 'string', multiple: true }, write: { type: 'string', multiple: true },
     preview: { type: 'boolean' }, yes: { type: 'boolean' }, json: { type: 'boolean' }, check: { type: 'boolean' },
-    run: { type: 'string' }, model: { type: 'string' }, 'timeout-seconds': { type: 'string' }, output: { type: 'string' },
+    run: { type: 'string' }, model: { type: 'string' }, 'timeout-seconds': { type: 'string' },
+    'step-timeout-seconds': { type: 'string' }, output: { type: 'string' },
+    'no-animate': { type: 'boolean' }, verbose: { type: 'boolean' },
   } });
-  const write = (text) => output.write(clean(text));
-  const notice = (text) => (values.json ? error : output).write(clean(text));
+  const animate = !values['no-animate'] && Boolean(output.isTTY && error.isTTY);
+  const ui = createTerminalUI({ output, error, json: Boolean(values.json), animate });
+  const write = ui.write;
+  const notice = ui.notice;
+  const section = (title, text) => values.json ? notice(text) : ui.panel(title, text.trimEnd().split('\n'));
   const json = (value) => output.write(`${JSON.stringify(value, null, 2)}\n`);
-  if (values.help || !positionals.length) { write(help); return { exitCode: 0 }; }
+  if (values.help || !positionals.length) { write(help); await ui.flush(); return { exitCode: 0 }; }
   if (values.platform) requireValue(platforms.includes(values.platform), 'Choose codex, copilot, or claude.');
   const command = positionals[0];
   requireValue(['demo', 'setup', 'adobe', 'status', 'report', 'apply'].includes(command), 'Unknown command. Run commerce --help.');
-  const allowed = command === 'demo' ? ['platform', 'json'] : command === 'setup' ? ['repo', 'platform', 'file', 'yes', 'json']
-    : command === 'adobe' ? ['repo', 'platform', 'file', 'write', 'preview', 'yes', 'json', 'model', 'timeout-seconds', 'output']
+  const allowed = command === 'demo' ? ['platform', 'json', 'preview', 'timeout-seconds', 'step-timeout-seconds', 'verbose'] : command === 'setup' ? ['repo', 'platform', 'file', 'yes', 'json']
+    : command === 'adobe' ? ['repo', 'platform', 'file', 'write', 'preview', 'yes', 'json', 'model', 'timeout-seconds', 'step-timeout-seconds', 'output', 'verbose']
       : command === 'apply' ? ['repo', 'run', 'yes', 'json', 'check'] : command === 'report' ? ['repo', 'run', 'json', 'output'] : ['repo', 'run', 'json'];
-  requireValue(Object.keys(values).every((key) => allowed.includes(key)), 'That option does not apply to this command. Run commerce --help.');
+  requireValue(Object.keys(values).every((key) => key === 'no-animate' || allowed.includes(key)), 'That option does not apply to this command. Run commerce --help.');
   requireValue(command === 'adobe' || positionals.length === 1, 'Unexpected extra arguments. Run commerce --help.');
   requireValue(values.output === undefined || ['auto', 'terminal', 'file'].includes(values.output), 'Choose --output auto, terminal, or file.');
   requireValue(!(values.json && values.output !== undefined), '--output selects a readable report; omit it with --json.');
+  const requestedTimeoutMs = values['timeout-seconds'] === undefined ? null : Number(values['timeout-seconds']) * 1000;
+  requireValue(requestedTimeoutMs === null || (Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0 && requestedTimeoutMs <= 600000), 'Choose a deadline greater than 0 and at most 600 seconds.');
+  const stepTimeoutMs = values['step-timeout-seconds'] === undefined ? DEFAULT_STEP_TIMEOUT_MS : Number(values['step-timeout-seconds']) * 1000;
+  requireValue(Number.isFinite(stepTimeoutMs) && stepTimeoutMs > 0 && stepTimeoutMs <= 600000, 'Choose a step deadline greater than 0 and at most 600 seconds.');
   const interactive = !values.yes && !values.preview && !values.json && (Boolean(prompt) || Boolean(input.isTTY && error.isTTY));
   let terminal;
   const ask = async (question) => {
+    await ui.flush();
     if (prompt) return String(await prompt(clean(question)));
     requireValue(input.isTTY && error.isTTY, 'This command needs an interactive terminal. Use --preview, or --yes with explicit setup/source and replacement choices.');
     terminal ??= createInterface({ input, output: error });
@@ -139,18 +159,39 @@ export async function runCommerce(argv, { cwd = process.cwd(), input = process.s
     requireValue(/^(y|yes)$/i.test((await ask(`${question} [y/N] `)).trim()), 'Cancelled; no workflow or application was started.');
   };
   try {
+    if (!values.json) ui.panel('AGENTIC COMMERCE', [command === 'demo' ? 'Adobe Commerce | Interactive demo' : `Adobe Commerce | ${command === 'adobe' ? positionals[1] ?? 'workflow' : command}`]);
     if (command === 'demo') {
       const project = createDemoProject({ platform: values.platform ?? 'codex' });
       const scope = expandScope(project.root, project.paths, { filesOnly: true });
       const plan = createPlan(friendlyRequest('discovery', { platform: project.platform, paths: project.paths }), snapshotRepository(project.root));
       notice('Fictional demo project created in a fresh temporary Git checkout.\nNo agents, model calls, integration connections, or tests have run. No existing checkout was changed.\n');
-      notice(`Demo checkout: ${displayPath(project.root)}\nPlatform: ${project.platform}\nApproved source:\n${project.paths.map((name) => `  ${displayPath(name)}`).join('\n')}\n`);
+      section('YOUR DEMO PROJECT', `Demo checkout: ${displayPath(project.root)}\nPlatform: ${project.platform}\nApproved source:\n${project.paths.map((name) => `  ${displayPath(name)}`).join('\n')}\n`);
       showGuidance(scope, notice);
-      notice(`Workflow preview: ${plan.waves.flat().map((id) => labels[id]).join(' -> ')}\nThe JavaScript fixture illustrates a label change; no Adobe Commerce runtime is installed.\n`);
+      section('WORKFLOW PREVIEW', plan.waves.flat().map((id, index) => `${index + 1}. ${labels[id]}`).join('\n'));
+      notice('The JavaScript fixture illustrates a label change; no Adobe Commerce runtime is installed.\n');
       if (values.json) json({ mode: 'demo-preview', synthetic: true, modelCalls: 0, repository: project.root, platform: project.platform, plan });
       else {
         const quotedRoot = `'${project.root.replaceAll("'", "'\\''")}'`;
-        write(`\nRehearse without model calls:\n  cd ${quotedRoot}\n  commerce adobe discovery --preview\n\nWhen ready to use real agents (normal platform usage applies):\n  commerce adobe discovery\n  commerce status\n  commerce report\n\nPresenter walkthrough: docs/demo.md in the AgenticCommerce repository.\nRun commerce demo again for a fresh project; earlier demo checkouts are retained.\n`);
+        let choice = values.preview ? '2' : '3';
+        if (interactive) {
+          section('WHAT WOULD YOU LIKE TO DO?', `1. Start guided discovery with ${project.platform} (confirm before using agents)\n2. Preview the workflow (no model calls)\n3. Finish and keep the demo project\nNo need to change folders: this menu uses the demo project above.`);
+          choice = (await ask('Choose 1, 2, or 3 [1]: ')).trim() || '1';
+          requireValue(['1', '2', '3'].includes(choice), 'Choose 1, 2, or 3. Run commerce demo to start a fresh demonstration.');
+        }
+        let workflow;
+        if (choice !== '3') {
+          await ui.flush();
+          terminal?.close(); terminal = undefined;
+          workflow = await runCommerce(['adobe', 'discovery', '--repo', project.root,
+            ...(choice === '2' ? ['--preview'] : []), ...(values['no-animate'] ? ['--no-animate'] : []),
+            ...(values.verbose ? ['--verbose'] : []),
+            ...(values['timeout-seconds'] ? ['--timeout-seconds', values['timeout-seconds']] : []),
+            ...(values['step-timeout-seconds'] ? ['--step-timeout-seconds', values['step-timeout-seconds']] : [])],
+          { cwd, input, output, error, prompt, execute });
+        }
+        section('CONTINUE WITH THIS DEMO', 'Your shell is still in its original folder. These complete commands work from there.');
+        write(`\nRehearse without model calls:\n  commerce adobe discovery --repo ${quotedRoot} --preview\n\nWhen ready to use real agents (normal platform usage applies):\n  commerce adobe discovery --repo ${quotedRoot}\n  commerce status --repo ${quotedRoot}\n  commerce report --repo ${quotedRoot}\n\nPresenter walkthrough: docs/demo.md in the AgenticCommerce repository.\nRun commerce demo again for a fresh project; earlier demo checkouts are retained.\n`);
+        return { exitCode: workflow?.exitCode ?? 0, project, plan, ...(workflow ? { workflow } : {}) };
       }
       return { exitCode: 0, project, plan };
     }
@@ -176,7 +217,7 @@ export async function runCommerce(argv, { cwd = process.cwd(), input = process.s
         }
       }
       const scope = expandScope(root, entries);
-      notice(`Checkout: ${displayPath(root)}\nPlatform: ${platform}\nApproved source:\n${scope.paths.map((name, index) => `  ${index + 1}. ${displayPath(name)}`).join('\n')}\n`);
+      section('PROJECT SETUP', `Checkout: ${displayPath(root)}\nPlatform: ${platform}\nApproved source:\n${scope.paths.map((name, index) => `  ${index + 1}. ${displayPath(name)}`).join('\n')}\n`);
       showGuidance(scope, notice);
       for (const omitted of scope.excluded) notice(`Excluded: ${displayPath(omitted.path)} (${omitted.reason})\n`);
       notice('The exact file list is remembered. Setup grants no code-change or test permission and stores no credentials.\n');
@@ -188,8 +229,6 @@ export async function runCommerce(argv, { cwd = process.cwd(), input = process.s
     const action = command === 'adobe' ? positionals[1] : null;
     let description = command === 'adobe' ? positionals.slice(2).join(' ').trim() : '';
     if (command === 'adobe') requireValue(['discovery', 'review', 'fix', 'feature'].includes(action), 'Choose commerce adobe discovery, review, fix, or feature.');
-    const timeoutMs = Number(values['timeout-seconds'] ?? 300) * 1000;
-    requireValue(Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= 600000, 'Choose a deadline greater than 0 and at most 600 seconds.');
     let writePaths = values.write ?? [];
     requireValue(mutation(action) || writePaths.length === 0, '--write applies only to fix or feature.');
     let root, profile;
@@ -202,8 +241,10 @@ export async function runCommerce(argv, { cwd = process.cwd(), input = process.s
       }
       if (!profile) {
         notice('Let\'s set up your project, then continue with this workflow.\n');
+        await ui.flush();
         const setup = await runCommerce(['setup', ...(values.repo ? ['--repo', values.repo] : []),
-          ...(values.platform ? ['--platform', values.platform] : []), ...(values.file ?? []).flatMap((name) => ['--file', name])],
+          ...(values.platform ? ['--platform', values.platform] : []), ...(values.file ?? []).flatMap((name) => ['--file', name]),
+          ...(values['no-animate'] ? ['--no-animate'] : [])],
         { cwd, input, output, error, prompt, execute });
         profile = setup.profile; root = profile.root;
       }
@@ -225,12 +266,16 @@ export async function runCommerce(argv, { cwd = process.cwd(), input = process.s
       else presentation = presentReport(record, { mode: values.output ?? 'auto', write });
       return { exitCode: 0, record, ...(presentation ? { presentation } : {}) };
     }
-    profile ??= loadProject(root);
+    try { profile ??= loadProject(root); }
+    catch (problem) {
+      if (problem.message !== 'Project is not set up; run commerce setup first.') throw problem;
+      throw new Error(`${problem.message}\nThis command uses ${displayPath(root)}. For a fictional demonstration, run commerce demo; for an existing demo, include --repo with its printed checkout path.`);
+    }
     const platform = values.platform ?? profile.platform;
     const scope = expandScope(root, values.file ?? profile.paths, { filesOnly: !values.file });
     if (interactive && action === 'discovery') {
-      notice('Tell us what you want to learn. Use project facts and logical names only; do not enter secrets or customer data.\n');
-      const focus = description || (await ask('What should discovery focus on? [project and integrations]: ')).trim() || 'Project and integration readiness';
+      section('DISCOVERY | YOUR GOALS', 'Tell us what you want to learn.\nUse project facts and logical names. Do not enter secrets or customer data.');
+      const focus = description || (await ask('What should discovery focus on? [e.g. project and integrations]: ')).trim() || 'Project and integration readiness';
       const integrations = (await ask('Which integrations should we examine? (ERP, PIM, WMS; Enter if unknown): ')).trim() || 'Unknown; identify only what the supplied evidence supports';
       const gaps = (await ask('Any known gaps or questions? (access, mappings, owners; Enter to skip): ')).trim() || 'No additional gaps supplied';
       requireValue([focus, integrations, gaps].every((answer) => Buffer.byteLength(answer) <= 4000), 'Keep each discovery answer within 4000 UTF-8 bytes.');
@@ -249,33 +294,47 @@ export async function runCommerce(argv, { cwd = process.cwd(), input = process.s
     }
     const config = friendlyRequest(action, { platform, paths: scope.paths, writePaths, description });
     const plan = createPlan(config, snapshotRepository(root));
-    notice(`${action === 'discovery' ? 'Discovery and planning' : action}: ${plan.tasks.length} specialist stages\nCheckout: ${displayPath(root)}\nPlatform: ${platform}\nSource:\n${scope.paths.map((name) => `  ${displayPath(name)}`).join('\n')}\n`);
+    const estimate = estimateExecution(plan, { context: scope.context });
+    const timeoutMs = requestedTimeoutMs ?? Math.min(600000, Math.max(300000, (estimate.totalMaxSeconds + 30) * 1000));
+    const timing = stepTiming(plan, { runTimeoutMs: timeoutMs, stepTimeoutMs, context: scope.context });
+    section('REVIEW BEFORE STARTING', `${action === 'discovery' ? 'Discovery and planning' : action}: ${plan.tasks.length} specialist stages\nCheckout: ${displayPath(root)}\nPlatform: ${platform}\nSource:\n${scope.paths.map((name) => `  ${displayPath(name)}`).join('\n')}\n`);
+    section('WORKERS AND TOOLS', formatExecutionPlan(plan, timing));
     showGuidance(scope, notice);
     for (const omitted of scope.excluded) notice(`Excluded: ${displayPath(omitted.path)} (${omitted.reason})\n`);
     notice(`Permissions: ${mutation(action) ? 'propose replacements for ' + writePaths.map(displayPath).join(', ') : 'read supplied source and propose artifacts'}; project commands/tests off; live integration access off.\n`);
     notice(`Budget: at most ${config.budget.maxTaskDispatches} model turns, one broker call per stage, ${timeoutMs / 1000}s run deadline. Token usage is reported, without a spend cap.\n`);
+    notice(`Step deadline: ${formatDuration(stepTimeoutMs / 1000)} maximum per step, bounded by the remaining run deadline. Estimates are separate from deadlines.\n`);
+    if (timing.runBudgetLimited || timing.stepBudgetLimited) notice('Timing notice: an estimated upper range exceeds the selected deadline. Narrow the scope or adjust the run/step limits before starting.\n');
     if (platform !== 'codex') notice(platform === 'claude' ? 'Claude Code is experimental: native and authenticated execution remain unverified.\n' : 'Copilot authenticated service execution remains unverified.\n');
     if (values.preview) { if (values.json) json(plan); else write('Preview only. Run the same command without --preview to start agents.\n'); return { exitCode: 0, plan }; }
     await confirm('Start these agents and use the selected platform?');
+    terminal?.close(); terminal = undefined;
     if (platform === 'copilot') requireCopilotAuthentication();
     if (platform === 'claude') requireClaudeAuthentication();
     requireValue(snapshotRepository(root).identity === plan.snapshot.identity, 'Checkout changed while confirming scope. Start a fresh command.');
     const directory = savePlan(plan);
     saveLatestRun(root, plan.runId);
-    error.write(`Saved: ${clean(directory)}\n`);
+    ui.progress(`Saved: ${clean(directory)}\n`);
+    await ui.flush();
     const controller = new AbortController(), cancel = () => controller.abort();
     process.once('SIGINT', cancel); process.once('SIGTERM', cancel);
     let result;
+    ui.startLoading(`Preparing ${platform} workflow`);
     try {
-      result = await execute(plan, directory, { timeoutMs, model: values.model, signal: controller.signal,
-        onProgress: (event) => { const text = formatProgress(event); if (text) error.write(`${clean(text)}\n`); } });
-    } finally { process.removeListener('SIGINT', cancel); process.removeListener('SIGTERM', cancel); }
+      result = await execute(plan, directory, { timeoutMs, stepTimeoutMs, model: values.model, signal: controller.signal,
+        onProgress: createExecutionDisplay({ ui, platform, animate,
+          compact: !values.json && Boolean(output.isTTY && error.isTTY) && !values.verbose }).onProgress });
+    } finally {
+      ui.stopLoading();
+      process.removeListener('SIGINT', cancel); process.removeListener('SIGTERM', cancel);
+    }
     let presentation;
     if (values.json) json({ ...result, savedRun: directory });
     else {
       presentation = presentReport(runRecord(directory), { mode: values.output ?? 'auto', write });
-      write('Read the saved findings again with commerce report. Completed analysis does not establish full Commerce runtime or release readiness.\n');
+      const quotedRoot = "'" + root.replaceAll("'", "'\\''") + "'";
+      write(`Read the saved findings again:\n  commerce report --repo ${quotedRoot} --run ${plan.runId}\nCompleted analysis does not establish full Commerce runtime or release readiness.\n`);
     }
     return { exitCode: result.executionStatus === 'blocked' ? 2 : 0, result, savedRun: directory, ...(presentation ? { presentation } : {}) };
-  } finally { terminal?.close(); }
+  } finally { terminal?.close(); ui.stopLoading(); await ui.flush(); }
 }

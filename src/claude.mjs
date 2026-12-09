@@ -97,7 +97,7 @@ export function claudeUsage(usage) {
   return Number.isSafeInteger(input) ? { input_tokens: input, output_tokens: usage.output_tokens } : null;
 }
 
-function invokeClaude(prompt, { version, timeoutMs = 60000, signal, localProvider } = {}) {
+function invokeClaude(prompt, { version, timeoutMs = 60000, signal, localProvider, onActivity } = {}) {
   requireValue(!signal?.aborted, 'Claude task was cancelled.');
   const directory = temporaryProfile();
   let env;
@@ -108,6 +108,12 @@ function invokeClaude(prompt, { version, timeoutMs = 60000, signal, localProvide
       stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     let failure, pending = '', size = 0, initialized = false, completed = false, assistantId, sessionId, text = '', result, usage;
     const events = [];
+    const observed = new Set();
+    const activity = (phase) => {
+      if (observed.has(phase)) return;
+      observed.add(phase);
+      try { onActivity?.({ activity: phase }); } catch { /* Progress observers do not control execution. */ }
+    };
     let forceFinish;
     const stop = (message) => {
       failure ??= new Error(message);
@@ -163,6 +169,9 @@ function invokeClaude(prompt, { version, timeoutMs = 60000, signal, localProvide
           } else throw new Error(`Unsupported Claude event: ${String(event.type).slice(0, 80)}`);
         }
         events.push(event);
+        if (event.type === 'system' && event.subtype === 'init') activity('session-started');
+        if (event.type === 'assistant') activity('response-started');
+        if (event.type === 'result') activity('response-received');
       } catch (error) { stop(error.message); }
     };
     let settled = false;

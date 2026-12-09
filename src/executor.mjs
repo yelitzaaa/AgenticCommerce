@@ -9,9 +9,10 @@ import { taskInput, validateResponse } from './worker-contract.mjs';
 import { executeTool } from './tools.mjs';
 import { toolLimit, toolRecord, usageSummary, validateCheckEvidence, validateToolRecord } from './tool-session.mjs';
 import { integrationSummary, parseIntegrationRegister } from './integrations.mjs';
+import { estimateExecution } from './timing.mjs';
 
 export async function executePlan(plan, directory, {
-  worker, preflight, model, timeoutMs = 180000, signal, onProgress = () => {},
+  worker, preflight, model, timeoutMs = 180000, stepTimeoutMs = 180000, signal, onProgress = () => {},
 } = {}) {
   requireValue(plan.platform === plan.config.platform && plan.client === plan.platform && plan.domain === plan.config.domain, 'Plan selectors are inconsistent; generate a fresh plan.');
   const adapter = executionAdapter(plan.platform);
@@ -22,6 +23,7 @@ export async function executePlan(plan, directory, {
   requireValue(plan.config.authorization.applicationChanges === proposing, 'Application-change authorization does not match the selected workflow.');
   requireValue(plan.snapshot, 'Execution currently requires a repository snapshot.');
   requireValue(Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= 600000, 'Run deadline must be between 1 ms and 10 minutes.');
+  requireValue(Number.isFinite(stepTimeoutMs) && stepTimeoutMs > 0 && stepTimeoutMs <= 600000, 'Step deadline must be between 1 ms and 10 minutes.');
   const executionRoot = path.join(directory, 'execution');
   mkdirSync(executionRoot, { mode: 0o700 }); // Exclusive: interrupted runs cannot silently launch again.
   const state = {
@@ -45,24 +47,42 @@ export async function executePlan(plan, directory, {
   const started = Date.now();
   let active;
   let candidate;
+  let current;
+  let phase = 'context';
+  const route = plan.waves.flat();
+  const remainingStages = () => route.filter((id) => !state.tasks.some((task) => task.id === id));
+  const toolTarget = (call, input) => {
+    if (['source.read', 'source.search'].includes(call.name)
+      && input.context.files.some((file) => file.path === call.arguments?.path)) return { target: call.arguments.path };
+    if (call.name === 'check.run' && plan.config.checks?.some((check) => check.id === call.arguments?.id)) return { target: call.arguments.id };
+    return {};
+  };
   persist('execution.started');
   try {
     const context = collectContext(plan);
     requireValue(snapshotRepository(plan.snapshot.root).identity === plan.snapshot.identity, 'Repository changed while collecting worker context.');
     immutable('context.json', context);
     state.contextRevision = context.revision;
+    const estimates = estimateExecution(plan, { context });
+    phase = 'preflight';
+    onProgress({ type: 'preflight.started', platform: plan.platform });
     const capabilities = await preflight({ model, signal });
     const { catalog, ...capabilityRecord } = capabilities;
     if (catalog) immutable('model-catalog.json', catalog);
     state.capabilities = capabilityRecord;
     persist('capabilities.verified');
-    for (const id of plan.waves.flat()) {
+    onProgress({ type: 'preflight.completed', platform: plan.platform });
+    for (const [position, id] of route.entries()) {
+      phase = 'task';
+      const plannedTask = plan.tasks.find((entry) => entry.id === id);
+      const taskStartedAt = Date.now();
+      const taskDeadline = Math.min(started + timeoutMs, taskStartedAt + stepTimeoutMs);
+      current = { stage: id, role: plannedTask.role, index: position + 1, total: route.length, platform: plan.platform,
+        startedAt: taskStartedAt, deadlineAt: taskDeadline, estimate: estimates.steps.find((step) => step.stage === id) };
       requireValue(!signal?.aborted, 'Run was cancelled.');
       const remaining = timeoutMs - (Date.now() - started);
       requireValue(remaining > 0, 'Run exceeded its deadline.');
       requireValue(state.budget.usedTaskDispatches < state.budget.maxTaskDispatches, 'Run exhausted its task-dispatch budget.');
-      const plannedTask = plan.tasks.find((entry) => entry.id === id);
-      const taskDeadline = Math.min(started + timeoutMs, Date.now() + 60000);
       const history = [], checks = [], usages = [], events = [];
       const nextInput = () => taskInput(plan, { ...plannedTask,
         budget: { ...state.budget, usedTaskDispatches: state.budget.usedTaskDispatches + 1 } },
@@ -71,13 +91,19 @@ export async function executePlan(plan, directory, {
       state.tasks.push(active);
       persist('task.started', { taskId: plannedTask.taskId });
       const checksInput = nextInput();
-      onProgress({ type: 'task.started', stage: id, role: plannedTask.role, skills: checksInput.skills.map(({ id: skillId }) => skillId) });
+      onProgress({ type: 'task.started', ...current, skills: checksInput.skills.map(({ id: skillId }) => skillId),
+        tools: checksInput.tools.map(({ name }) => name) });
       if (checksInput.tools.some(({ name }) => name === 'check.run')) {
         for (const check of plan.config.checks) {
           const call = { name: 'check.run', arguments: { id: check.id } };
+          phase = 'tool';
+          const progress = { ...current, name: call.name, mode: 'execute', ...toolTarget(call, checksInput) };
+          onProgress({ type: 'tool.started', ...progress });
           const output = await executeTool(call, { input: checksInput, config: plan.config,
             timeoutMs: Math.max(1, taskDeadline - Date.now()), signal });
           checks.push(toolRecord(checksInput, call, output));
+          onProgress({ type: 'tool.completed', ...progress, status: output.output.status ?? output.status });
+          phase = 'task';
         }
       }
       validateCheckEvidence(checks, checksInput, plan.config);
@@ -96,7 +122,21 @@ export async function executePlan(plan, directory, {
         active.inputRevision = input.inputRevision;
         state.budget.usedTaskDispatches++;
         persist('worker.started', { taskId: plannedTask.taskId, round });
-        const response = await worker(input, { capabilities, timeoutMs: taskDeadline - Date.now(), signal });
+        phase = 'worker';
+        onProgress({ type: 'worker.started', ...current, turn: round });
+        let acceptingActivity = true;
+        const activities = new Set();
+        let response;
+        try {
+          response = await worker(input, { capabilities, timeoutMs: taskDeadline - Date.now(), signal,
+            onActivity: (event) => {
+              const activity = event?.activity;
+              if (!acceptingActivity || signal?.aborted || activities.has(activity)
+                || !['session-started', 'response-started', 'response-received'].includes(activity)) return;
+              activities.add(activity);
+              onProgress({ type: 'worker.activity', ...current, turn: round, activity });
+            } });
+        } finally { acceptingActivity = false; }
         result = validateResponse(response.result, input);
         const savedResponse = { result, usage: response.usage ?? null };
         immutable(`${prefix}.response.json`, savedResponse);
@@ -109,13 +149,18 @@ export async function executePlan(plan, directory, {
           state.usage.inputTokens += savedResponse.usage.input_tokens;
           state.usage.outputTokens += savedResponse.usage.output_tokens;
         }
-        onProgress({ type: 'worker.completed', stage: id, role: plannedTask.role, turn: round,
+        onProgress({ type: 'worker.completed', ...current, turn: round,
           usage: usageSummary([savedResponse.usage]), totals: { ...state.usage }, dispatches: state.budget.usedTaskDispatches });
+        phase = 'task';
         if (result.kind !== 'tool') break;
         requireValue(history.length < toolLimit(plan.config), 'Task exhausted its tool-call budget.');
         requireValue(state.budget.usedTaskDispatches < state.budget.maxTaskDispatches,
           'No dispatch budget remains to consume a tool result.');
         requireValue(!signal?.aborted && Date.now() < taskDeadline, 'Task was cancelled or exceeded its tool deadline.');
+        phase = 'tool';
+        const progress = { ...current, turn: round, name: result.call.name,
+          mode: result.call.name === 'check.run' ? 'cached' : 'execute', ...toolTarget(result.call, input) };
+        onProgress({ type: 'tool.started', ...progress });
         const output = result.call.name === 'check.run'
           ? checks.find((entry) => entry.call.arguments.id === result.call.arguments.id)?.output
           : await executeTool(result.call, { input, config: plan.config, timeoutMs: taskDeadline - Date.now(), signal });
@@ -126,6 +171,8 @@ export async function executePlan(plan, directory, {
         immutable(`${prefix}.tool.json`, record);
         history.push(record); turn.toolRevision = record.revision;
         persist('tool.completed', { taskId: plannedTask.taskId, name: result.call.name, revision: record.revision });
+        onProgress({ type: 'tool.completed', ...progress, status: output.output.status ?? output.status });
+        phase = 'task';
       }
       immutable(`${id}.input.json`, input);
       if (id === 'implement' && result.outcome !== 'blocked') {
@@ -150,26 +197,34 @@ export async function executePlan(plan, directory, {
       active.usage = artifact.usage;
       const checksFailed = checks.some((record) => record.output.output.status !== 'passed');
       active.checkStatus = checks.length ? (checksFailed ? 'failed' : 'passed') : 'not-run';
+      // Validated planning artifacts can carry unresolved prerequisites into later analysis.
+      const continued = plan.config.workflow === 'planning' && result.outcome === 'blocked' && !checksFailed;
       const register = result.artifacts.find(({ type }) => type === 'integration-register');
       if (register) {
         state.integrations = integrationSummary(parseIntegrationRegister(register.content, input));
       }
       for (const output of result.artifacts) state.artifacts.push({ id: `${id}/${output.type}`, type: output.type, revision: digest(JSON.stringify(output)), owner: plannedTask.taskId });
-      persist('task.completed', { taskId: plannedTask.taskId });
+      persist('task.completed', { taskId: plannedTask.taskId, ...(continued ? { continued: true } : {}) });
+      onProgress({ type: 'task.completed', ...current, outcome: result.outcome,
+        artifacts: result.artifacts.map(({ type }) => type), checks: active.checkStatus,
+        ...(continued ? { continued: true } : {}),
+        elapsedMs: Math.max(0, Date.now() - current.startedAt) });
       active = null;
       if (register) onProgress({ type: 'integrations.discovered', summary: structuredClone(state.integrations) });
-      if (result.outcome === 'blocked' || checksFailed) {
+      if ((result.outcome === 'blocked' && !continued) || checksFailed) {
         state.executionStatus = 'blocked'; state.qualityOutcome = 'blocked';
         break;
       }
     }
+    phase = 'finalize';
     requireValue(snapshotRepository(plan.snapshot.root).identity === plan.snapshot.identity, 'Repository changed during execution; results are stale.');
     if (state.executionStatus === 'running') {
       state.executionStatus = 'completed';
-      state.qualityOutcome = results.some((result) => result.findings.length) ? 'findings' : 'limited';
+      state.qualityOutcome = results.some((result) => result.findings.length || result.outcome === 'blocked') ? 'findings' : 'limited';
     }
     persist('execution.finished');
-    onProgress({ type: 'execution.finished', status: state.executionStatus, totals: { ...state.usage }, dispatches: state.budget.usedTaskDispatches });
+    onProgress({ type: 'execution.finished', ...current, status: state.executionStatus, remainingStages: remainingStages(),
+      totals: { ...state.usage }, dispatches: state.budget.usedTaskDispatches });
     return { ...state, directory: executionRoot };
   } catch (error) {
     if (active) active.executionStatus = 'failed';
@@ -177,7 +232,10 @@ export async function executePlan(plan, directory, {
     state.qualityOutcome = 'not-assessed';
     state.error = error.message;
     persist('execution.failed');
-    onProgress({ type: 'execution.finished', status: state.executionStatus, totals: { ...state.usage }, dispatches: state.budget.usedTaskDispatches });
+    if (active) onProgress({ type: 'task.failed', ...current, phase, status: state.executionStatus,
+      elapsedMs: Math.max(0, Date.now() - current.startedAt) });
+    onProgress({ type: 'execution.finished', ...current, phase, status: state.executionStatus, remainingStages: remainingStages(),
+      totals: { ...state.usage }, dispatches: state.budget.usedTaskDispatches });
     throw new Error(`${error.message}\nRun state: ${path.join(executionRoot, 'state.json')}`, { cause: error });
   }
 }

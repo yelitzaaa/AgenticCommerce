@@ -108,6 +108,81 @@ test('planning executor resolves requirements, design, and multi-artifact output
   assert.ok(inputs.slice(1).every((input) => input.task.inputs.artifacts.every((artifact) => artifact.revision && artifact.content)));
 });
 
+test('planning carries blocked design gaps into work plan and security without rewriting the result', async (t) => {
+  const { root, config } = fixture(t, 'planning');
+  config.security.assessment = 'unknown';
+  const plan = createPlan(config, snapshotRepository(root));
+  const directory = savePlan(plan);
+  const inputs = [], progress = [];
+  let blocked;
+  const state = await executePlan(plan, directory, { preflight, onProgress: (event) => progress.push(event), worker: async (input) => {
+    inputs.push(input);
+    const result = resultFor(input);
+    if (input.task.id === 'design') {
+      result.outcome = 'blocked';
+      result.artifacts[0].content = 'ERP order acknowledgment contract is missing. Owner: unassigned; confirm it before implementation.';
+      result.questions = ['Who owns the ERP order acknowledgment contract?'];
+      blocked = result;
+    }
+    return { result };
+  } });
+  assert.equal(state.executionStatus, 'completed');
+  assert.equal(state.qualityOutcome, 'findings');
+  assert.deepEqual(state.tasks.map((task) => task.id), ['profile', 'requirements', 'design', 'backlog', 'security']);
+  assert.equal(state.tasks.find((task) => task.id === 'design').outcome, 'blocked');
+  const saved = JSON.parse(readFileSync(path.join(directory, 'execution', 'design.result.json')));
+  assert.deepEqual(saved, { stage: 'design', ...blocked, usage: null });
+  const expected = { id: 'design/technical-design', revision: digest(JSON.stringify(blocked.artifacts[0])), ...blocked.artifacts[0] };
+  for (const id of ['backlog', 'security']) {
+    assert.deepEqual(inputs.find((input) => input.task.id === id).task.inputs.artifacts
+      .find((artifact) => artifact.id === expected.id), expected);
+  }
+  assert.equal(progress.find((event) => event.type === 'task.completed' && event.stage === 'design').continued, true);
+  assert.ok(progress.filter((event) => event.type === 'task.completed' && event.stage !== 'design')
+    .every((event) => event.continued !== true));
+  assert.deepEqual(progress.find((event) => event.type === 'execution.finished').remainingStages, []);
+  assert.equal(inspectPlan(directory).qualityOutcome, 'findings');
+  assert.equal(snapshotRepository(root).identity, plan.snapshot.identity);
+});
+
+test('validated planning blockers continue without source findings or separate questions', async (t) => {
+  const { root, config } = fixture(t, 'planning');
+  const plan = createPlan(config, snapshotRepository(root));
+  const progress = [];
+  const state = await executePlan(plan, savePlan(plan), { preflight, onProgress: (event) => progress.push(event),
+    worker: async (input) => ({ result: { ...resultFor(input), outcome: 'blocked',
+      artifacts: input.task.outputs.map((type) => ({ type, content: 'Prerequisite information is missing; ownership is unassigned.' })) } }) });
+  assert.equal(state.executionStatus, 'completed');
+  assert.equal(state.qualityOutcome, 'findings');
+  assert.equal(state.tasks.length, plan.tasks.length);
+  assert.ok(state.tasks.every((task) => task.executionStatus === 'completed' && task.outcome === 'blocked'));
+  assert.ok(progress.filter((event) => event.type === 'task.completed').every((event) => event.continued === true));
+});
+
+test('planning blockers with missing or empty required artifacts fail before later stages', async (t) => {
+  for (const malformed of ['missing', 'empty']) await t.test(malformed, async (t) => {
+    const { root, config } = fixture(t, 'planning');
+    config.security.assessment = 'unknown';
+    const plan = createPlan(config, snapshotRepository(root));
+    const directory = savePlan(plan);
+    const seen = [];
+    await assert.rejects(executePlan(plan, directory, { preflight, worker: async (input) => {
+      seen.push(input.task.id);
+      const result = resultFor(input);
+      if (input.task.id === 'design') {
+        result.outcome = 'blocked';
+        result.artifacts = malformed === 'missing' ? [] : [{ type: 'technical-design', content: '  ' }];
+      }
+      return { result };
+    } }), /artifacts do not satisfy/);
+    const state = JSON.parse(readFileSync(path.join(directory, 'execution', 'state.json')));
+    assert.equal(state.executionStatus, 'failed');
+    assert.deepEqual(seen, ['profile', 'requirements', 'design']);
+    assert.equal(state.tasks.at(-1).executionStatus, 'failed');
+    assert.ok(!state.artifacts.some((artifact) => artifact.id.startsWith('design/')));
+  });
+});
+
 test('executor records invalid output and capability failures without accepting artifacts', async (t) => {
   const { root, config } = fixture(t);
   const plan = createPlan(config, snapshotRepository(root));
@@ -214,6 +289,21 @@ test('fix proposal stops at a blocked implementation without dispatching review 
   assert.equal(state.executionStatus, 'blocked');
   assert.equal(state.candidate, undefined);
   assert.deepEqual(state.tasks.map((task) => task.id), ['profile', 'reproduce', 'investigate', 'implement']);
+  assert.equal(snapshotRepository(root).identity, plan.snapshot.identity);
+});
+
+test('feature design blockers still stop before work planning or implementation', async (t) => {
+  const { root, config } = fixture(t, 'feature');
+  config.authorization.applicationChanges = true;
+  const plan = createPlan(config, snapshotRepository(root));
+  const progress = [];
+  const state = await executePlan(plan, savePlan(plan), { preflight, onProgress: (event) => progress.push(event),
+    worker: async (input) => ({ result: { ...resultFor(input), ...(input.task.id === 'design' ? { outcome: 'blocked' } : {}) } }) });
+  assert.equal(state.executionStatus, 'blocked');
+  assert.equal(state.qualityOutcome, 'blocked');
+  assert.deepEqual(state.tasks.map((task) => task.id), ['profile', 'requirements', 'design']);
+  assert.equal(state.candidate, undefined);
+  assert.ok(progress.filter((event) => event.type === 'task.completed').every((event) => event.continued !== true));
   assert.equal(snapshotRepository(root).identity, plan.snapshot.identity);
 });
 
