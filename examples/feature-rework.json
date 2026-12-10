@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "domain": "generic",
+  "platform": "codex",
+  "workflow": "feature",
+  "request": "Update the supplied synthetic stockStatus function: 'backorder' returns 'Available on back order', true returns 'In stock', and false or unknown values return 'Out of stock'. Preserve the export and the supplied check file. Run only the configured stock-status check against the candidate. One bounded review-driven revision is authorized if needed. This standalone JavaScript fixture does not establish Adobe Commerce runtime compatibility.",
+  "scope": {
+    "paths": ["examples/fixtures/stock-status.mjs", "examples/fixtures/stock-status.check.mjs"],
+    "writePaths": ["examples/fixtures/stock-status.mjs"],
+    "environment": "local"
+  },
+  "authorization": { "applicationChanges": true, "testExecution": true },
+  "checks": [
+    {
+      "id": "stock-status",
+      "command": ["node", "--test", "examples/fixtures/stock-status.check.mjs"],
+      "timeoutSeconds": 15
+    }
+  ],
+  "acceptanceCriteria": [
+    {
+      "id": "stock-labels",
+      "description": "Backorder, true, false, and unknown inputs produce their specified stock labels while preserving the export.",
+      "checkIds": ["stock-status"]
+    }
+  ],
+  "security": {
+    "assessment": "not-required",
+    "reason": "The synthetic label function has no data access, rendering, or external trust boundary.",
+    "areas": []
+  },
+  "budget": { "maxTaskDispatches": 24, "maxToolCallsPerTask": 3, "maxReworkRounds": 1 }
+}

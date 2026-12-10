@@ -97,8 +97,11 @@ try {
         process.stdout.write(`${JSON.stringify({ runId: result.runId, domain: result.domain, platform: result.platform, executionStatus: result.executionStatus, qualityOutcome: result.qualityOutcome,
           budget: result.budget, usage: result.usage, artifacts: result.artifacts,
           ...(result.integrations ? { integrations: result.integrations } : {}),
+          ...(result.quality ? { acceptance: result.quality } : {}),
+          acceptanceCurrent: Boolean(result.quality && result.quality.candidateRevision === result.candidate?.revision),
+          reworkRoundsUsed: Math.max(0, result.candidates.length - 1),
           checks: result.tasks.filter((task) => task.checkStatus && task.checkStatus !== 'not-run')
-            .map((task) => ({ stage: task.id, status: task.checkStatus, evidenceRevision: task.checkEvidenceRevision })),
+            .map((task) => ({ stage: task.id, attempt: task.attempt, status: task.checkStatus, evidenceRevision: task.checkEvidenceRevision })),
           ...(result.candidate ? { candidate: result.candidate } : {}), limitations: result.limitations, directory: result.directory }, null, 2)}\n`);
         if (result.executionStatus === 'blocked') process.exitCode = 2;
       } finally {

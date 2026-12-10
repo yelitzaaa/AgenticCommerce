@@ -14,9 +14,10 @@ import { createPlan } from './planner.mjs';
 import { expandScope, latestRun, loadProject, projectRoot, resolveRun, saveLatestRun, saveProject } from './project-profile.mjs';
 import { digest, snapshotRepository } from './snapshot.mjs';
 import { inspectPlan, loadExecution, loadPlan, savePlan } from './store.mjs';
-import { formatDuration, formatExecutionPlan } from './terminal.mjs';
+import { formatDuration, formatExecutionPlan, formatExecutionSummary } from './terminal.mjs';
 import { createTerminalUI } from './terminal-ui.mjs';
 import { DEFAULT_STEP_TIMEOUT_MS, estimateExecution, stepTiming } from './timing.mjs';
+import { attemptPrefix } from './rework.mjs';
 
 const help = `Commerce — Adobe Commerce workflows
 
@@ -38,6 +39,7 @@ Interactive discovery asks for your project setup, focus, integrations and known
 --output auto|terminal|file selects readable run/report output; long reports default to a private file.
 --file <file-or-folder> can be repeated to explicitly select source; setup remembers exact files.
 --write <file> can be repeated for fix/feature replacement targets within the selected source.
+--rework-rounds <0..2> permits bounded review-driven fix/feature revisions (default 0).
 --yes accepts the displayed scope without prompting; fix/feature still require explicit --write.
 --run <run-id> selects an earlier run for status/report/apply.
 --model <id> and --timeout-seconds <1..600> select execution settings.
@@ -46,7 +48,7 @@ The default run deadline follows the rough estimate, from 300s up to 600s.
 --no-animate disables the line-by-line terminal reveal. Pipes and JSON are always immediate.
 Live runs show each worker, loaded skills, available tools and actual tool calls.
 Interactive runs separate steps with bordered headings and show live activity on one loading line.
---verbose keeps the full runtime log. --no-animate shows immediate, static activity instead.
+--verbose shows the detailed worker plan and full runtime log. --no-animate shows static activity.
 commerce demo --preview creates a demo and previews it without questions or model calls.
 Codex is the default. Copilot authenticated execution and Claude native/auth compatibility remain unverified.
 No project checks run through these shortcuts; advanced requests can configure them separately.
@@ -59,13 +61,15 @@ const labels = { profile: 'Project and integration discovery', requirements: 'Re
   backlog: 'Work plan', reproduce: 'Reproduction', investigate: 'Investigation', implement: 'Implementation proposal',
   review: 'Independent review', validate: 'QA analysis', security: 'Security review', summary: 'Delivery summary' };
 
-export function friendlyRequest(action, { platform, paths, writePaths = [], description = '' }) {
+export function friendlyRequest(action, { platform, paths, writePaths = [], description = '', reworkRounds = 0 }) {
   requireValue(['discovery', 'review', 'fix', 'feature'].includes(action), 'Choose discovery, review, fix, or feature.');
   requireValue(platforms.includes(platform), 'Choose codex, copilot, or claude.');
   requireValue(!mutation(action) || (description.trim() && writePaths.length), 'Fix/feature needs a description and explicit replacement targets.');
   requireValue(new Set(writePaths).size === writePaths.length && writePaths.every((name) => paths.includes(name)),
     'Replacement targets must be unique files within the selected source.');
   requireValue(!writePaths.some((name) => /(^|\/)AGENTS\.md$/i.test(name)), 'Repository instruction files cannot be replacement targets.');
+  requireValue(Number.isInteger(reworkRounds) && reworkRounds >= 0 && reworkRounds <= 2
+    && (reworkRounds === 0 || mutation(action)), 'Choose 0 to 2 rework rounds for fix/feature only.');
   const objective = {
     discovery: 'Discover Adobe Commerce project facts and third-party integration flows in the supplied scope. Inventory ERP and other systems, owners, directional flows, contracts, mappings, acceptance criteria, access gaps, and dated reported runtime evidence. Keep implementation, access, and runtime states separate. Missing source means not observed in scope. Produce bounded requirements, design, discovery backlog, and open questions.',
     review: 'Review the supplied Adobe Commerce source for actionable correctness, compatibility, rendering, authorization and cache-scope problems. Cite exact source evidence. Do not implement changes.',
@@ -77,7 +81,7 @@ export function friendlyRequest(action, { platform, paths, writePaths = [], desc
     scope: { paths: [...paths], ...(mutation(action) ? { writePaths: [...writePaths] } : {}), environment: 'local' },
     authorization: { applicationChanges: mutation(action), testExecution: false },
     security: { assessment: 'unknown', reason: 'Assess security boundaries from the approved scoped evidence; no automated risk exemption is assumed.', areas: [] },
-    budget: { maxTaskDispatches: { discovery: 12, review: 8, fix: 18, feature: 24 }[action], maxToolCallsPerTask: 1, maxReworkRounds: 0 } };
+    budget: { maxTaskDispatches: { discovery: 12, review: 8, fix: 18, feature: 24 }[action], maxToolCallsPerTask: 1, maxReworkRounds: reworkRounds } };
 }
 
 function selectedRun(root, id) {
@@ -98,12 +102,15 @@ function runRecord(directory) {
     summary = { runId: plan.runId, domain: plan.domain, platform: plan.platform, snapshotCurrent: false,
       executionStatus: execution?.executionStatus ?? 'planned', qualityOutcome: execution?.qualityOutcome ?? 'not-assessed',
       ...(execution?.integrations ? { integrations: execution.integrations } : {}), ...(execution?.candidate ? { candidate: execution.candidate } : {}) };
+    if (execution?.quality) summary.acceptance = execution.quality;
+    summary.acceptanceCurrent = Boolean(execution?.quality && execution.quality.candidateRevision === execution.candidate?.revision);
+    summary.reworkRoundsUsed = Math.max(0, (execution?.candidates?.length ?? 0) - 1);
   }
   const results = (execution?.tasks ?? []).filter((task) => task.resultRevision).map((task) => {
     requireValue(Object.hasOwn(labels, task.id) && plan.tasks.some(({ id }) => id === task.id), 'Unexpected saved stage.');
-    const result = JSON.parse(readFileSync(path.join(directory, 'execution', `${task.id}.result.json`), 'utf8'));
+    const result = JSON.parse(readFileSync(path.join(directory, 'execution', `${attemptPrefix(task.id, task.attempt)}.result.json`), 'utf8'));
     requireValue(digest(JSON.stringify(result)) === task.resultRevision, 'Saved stage evidence changed.');
-    return result;
+    return task.attempt > 1 ? { ...result, attempt: task.attempt } : result;
   });
   return { ...summary, createdAt: plan.createdAt, repository: plan.snapshot.root, savedRun: directory,
     budget: execution?.budget ?? plan.budget, usage: execution?.usage ?? null, error: execution?.error ?? null, results };
@@ -122,6 +129,7 @@ export async function runCommerce(argv, { cwd = process.cwd(), input = process.s
     preview: { type: 'boolean' }, yes: { type: 'boolean' }, json: { type: 'boolean' }, check: { type: 'boolean' },
     run: { type: 'string' }, model: { type: 'string' }, 'timeout-seconds': { type: 'string' },
     'step-timeout-seconds': { type: 'string' }, output: { type: 'string' },
+    'rework-rounds': { type: 'string' },
     'no-animate': { type: 'boolean' }, verbose: { type: 'boolean' },
   } });
   const animate = !values['no-animate'] && Boolean(output.isTTY && error.isTTY);
@@ -135,7 +143,7 @@ export async function runCommerce(argv, { cwd = process.cwd(), input = process.s
   const command = positionals[0];
   requireValue(['demo', 'setup', 'adobe', 'status', 'report', 'apply'].includes(command), 'Unknown command. Run commerce --help.');
   const allowed = command === 'demo' ? ['platform', 'json', 'preview', 'timeout-seconds', 'step-timeout-seconds', 'verbose'] : command === 'setup' ? ['repo', 'platform', 'file', 'yes', 'json']
-    : command === 'adobe' ? ['repo', 'platform', 'file', 'write', 'preview', 'yes', 'json', 'model', 'timeout-seconds', 'step-timeout-seconds', 'output', 'verbose']
+    : command === 'adobe' ? ['repo', 'platform', 'file', 'write', 'preview', 'yes', 'json', 'model', 'timeout-seconds', 'step-timeout-seconds', 'rework-rounds', 'output', 'verbose']
       : command === 'apply' ? ['repo', 'run', 'yes', 'json', 'check'] : command === 'report' ? ['repo', 'run', 'json', 'output'] : ['repo', 'run', 'json'];
   requireValue(Object.keys(values).every((key) => key === 'no-animate' || allowed.includes(key)), 'That option does not apply to this command. Run commerce --help.');
   requireValue(command === 'adobe' || positionals.length === 1, 'Unexpected extra arguments. Run commerce --help.');
@@ -229,6 +237,9 @@ export async function runCommerce(argv, { cwd = process.cwd(), input = process.s
     const action = command === 'adobe' ? positionals[1] : null;
     let description = command === 'adobe' ? positionals.slice(2).join(' ').trim() : '';
     if (command === 'adobe') requireValue(['discovery', 'review', 'fix', 'feature'].includes(action), 'Choose commerce adobe discovery, review, fix, or feature.');
+    const reworkRounds = values['rework-rounds'] === undefined ? 0 : Number(values['rework-rounds']);
+    requireValue(values['rework-rounds'] === undefined || (mutation(action) && /^[0-2]$/.test(values['rework-rounds'])),
+      '--rework-rounds accepts 0, 1, or 2 for fix/feature only.');
     let writePaths = values.write ?? [];
     requireValue(mutation(action) || writePaths.length === 0, '--write applies only to fix or feature.');
     let root, profile;
@@ -292,17 +303,19 @@ export async function runCommerce(argv, { cwd = process.cwd(), input = process.s
       requireValue(choices.length && choices.every((value) => /^[1-9]\d*$/.test(value) && Number(value) <= scope.paths.length), 'Select valid file numbers.');
       writePaths = choices.map((value) => scope.paths[Number(value) - 1]);
     }
-    const config = friendlyRequest(action, { platform, paths: scope.paths, writePaths, description });
+    const config = friendlyRequest(action, { platform, paths: scope.paths, writePaths, description, reworkRounds });
     const plan = createPlan(config, snapshotRepository(root));
     const estimate = estimateExecution(plan, { context: scope.context });
     const timeoutMs = requestedTimeoutMs ?? Math.min(600000, Math.max(300000, (estimate.totalMaxSeconds + 30) * 1000));
     const timing = stepTiming(plan, { runTimeoutMs: timeoutMs, stepTimeoutMs, context: scope.context });
-    section('REVIEW BEFORE STARTING', `${action === 'discovery' ? 'Discovery and planning' : action}: ${plan.tasks.length} specialist stages\nCheckout: ${displayPath(root)}\nPlatform: ${platform}\nSource:\n${scope.paths.map((name) => `  ${displayPath(name)}`).join('\n')}\n`);
-    section('WORKERS AND TOOLS', formatExecutionPlan(plan, timing));
+    const review = `${action === 'discovery' ? 'Discovery and planning' : action}: ${plan.tasks.length} specialist stages\nCheckout: ${displayPath(root)}\nPlatform: ${platform}\nSource:\n${scope.paths.map((name) => `  ${displayPath(name)}`).join('\n')}`;
+    section('REVIEW BEFORE STARTING', `${review}${values.verbose ? '' : `\n\n${formatExecutionSummary(plan, timing)}`}\n`);
+    if (values.verbose) section('WORKERS AND TOOLS', formatExecutionPlan(plan, timing));
     showGuidance(scope, notice);
     for (const omitted of scope.excluded) notice(`Excluded: ${displayPath(omitted.path)} (${omitted.reason})\n`);
     notice(`Permissions: ${mutation(action) ? 'propose replacements for ' + writePaths.map(displayPath).join(', ') : 'read supplied source and propose artifacts'}; project commands/tests off; live integration access off.\n`);
-    notice(`Budget: at most ${config.budget.maxTaskDispatches} model turns, one broker call per stage, ${timeoutMs / 1000}s run deadline. Token usage is reported, without a spend cap.\n`);
+    notice(`Budget: at most ${config.budget.maxTaskDispatches} model turns, one broker call per stage across attempts, ${timeoutMs / 1000}s run deadline. Token usage is reported, without a spend cap.\n`);
+    if (reworkRounds) notice(`Rework: up to ${reworkRounds} additional candidate rounds after actionable review findings, within the same budgets. Application remains separate.\n`);
     notice(`Step deadline: ${formatDuration(stepTimeoutMs / 1000)} maximum per step, bounded by the remaining run deadline. Estimates are separate from deadlines.\n`);
     if (timing.runBudgetLimited || timing.stepBudgetLimited) notice('Timing notice: an estimated upper range exceeds the selected deadline. Narrow the scope or adjust the run/step limits before starting.\n');
     if (platform !== 'codex') notice(platform === 'claude' ? 'Claude Code is experimental: native and authenticated execution remain unverified.\n' : 'Copilot authenticated service execution remains unverified.\n');

@@ -6,6 +6,7 @@ import { selectStages } from './workflows.mjs';
 import { resolveSkills } from './skills.mjs';
 import { taskTools } from './tools.mjs';
 import { integrationRegisterSchema } from './integrations.mjs';
+import { executionContract } from './rework.mjs';
 
 export function createPlan(input, snapshot = null, overrides = {}) {
   const config = resolveConfig(input, overrides);
@@ -20,7 +21,7 @@ export function createPlan(input, snapshot = null, overrides = {}) {
     skills: resolveSkills(config.domain, stage.role, { stage: stage.id, skills: config.skills }).map(({ content, ...metadata }) => metadata),
     tools: taskTools({ config }, stage),
   }));
-  const requestRevision = digest(JSON.stringify({ config, domainRevision: profile?.revision ?? null, bindings,
+  const requestRevision = digest(JSON.stringify({ config, executionContract, domainRevision: profile?.revision ?? null, bindings,
     ...(integrationContract ? { integrationContract } : {}) }));
   const tasks = stages.map((stage) => ({
     ...stage,
@@ -66,6 +67,7 @@ export function createPlan(input, snapshot = null, overrides = {}) {
     qualityOutcome: 'not-assessed',
     codebaseStatus: snapshot ? 'existing-repository' : 'new-project-proposal',
     requestRevision,
+    executionContract: { ...executionContract },
     config: structuredClone(config),
     snapshot,
     budget: { ...config.budget, usedTaskDispatches: 0 },
@@ -77,7 +79,8 @@ export function createPlan(input, snapshot = null, overrides = {}) {
     }))),
     blockers: [
       ...(!['planning', 'review', 'feature', 'fix'].includes(config.workflow) ? ['This workflow supports planning only; its execution adapter is unavailable.'] : []),
-      'Full-project runtime QA, delivery acceptance gates, and automatic rework are not implemented. Configured checks use a temporary scoped copy.',
+      'Full-project runtime QA and delivery acceptance are unavailable. Configured checks use a temporary scoped copy.',
+      ...(config.budget.maxReworkRounds > 0 ? [`Up to ${config.budget.maxReworkRounds} candidate revision rounds are authorized within the shared dispatch and deadline budgets.`] : []),
       ...(['feature', 'fix'].includes(config.workflow) ? ['Execution can propose replacements for existing explicit files and save an unapplied patch.'] : []),
     ],
   };

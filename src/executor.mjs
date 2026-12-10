@@ -10,11 +10,13 @@ import { executeTool } from './tools.mjs';
 import { toolLimit, toolRecord, usageSummary, validateCheckEvidence, validateToolRecord } from './tool-session.mjs';
 import { integrationSummary, parseIntegrationRegister } from './integrations.mjs';
 import { estimateExecution } from './timing.mjs';
+import { attemptPrefix, candidatePrefix, candidateState, executionContract, executionTask, qualityGate, qualityOutcome, qualityPrefix } from './rework.mjs';
 
 export async function executePlan(plan, directory, {
   worker, preflight, model, timeoutMs = 180000, stepTimeoutMs = 180000, signal, onProgress = () => {},
 } = {}) {
   requireValue(plan.platform === plan.config.platform && plan.client === plan.platform && plan.domain === plan.config.domain, 'Plan selectors are inconsistent; generate a fresh plan.');
+  requireValue(JSON.stringify(plan.executionContract) === JSON.stringify(executionContract), 'Execution contracts changed; generate a fresh plan.');
   const adapter = executionAdapter(plan.platform);
   worker ??= adapter.worker;
   preflight ??= adapter.preflight;
@@ -29,12 +31,12 @@ export async function executePlan(plan, directory, {
   const state = {
     version: 1, runId: plan.runId, planRevision: digest(JSON.stringify(plan)), platform: plan.platform, domain: plan.domain,
     executionStatus: 'running', qualityOutcome: 'not-assessed',
-    budget: { ...plan.budget }, tasks: [], artifacts: [], events: [],
+    budget: { ...plan.budget }, tasks: [], artifacts: [], events: [], candidates: [], qualityHistory: [],
     usage: { reportedTasks: 0, inputTokens: 0, outputTokens: 0 },
     limitations: [plan.config.checks?.length
       ? 'Configured checks use temporary scoped copies, without the full project runtime; the original checkout is not modified.'
       : 'Commands and tests were not executed; the original checkout is not modified.',
-      ...(proposing ? ['File replacements are proposals saved as a patch; delivery acceptance and automatic rework are unavailable.'] : [])],
+      ...(proposing ? ['File replacements remain unapplied proposals; scoped acceptance coverage does not establish delivery acceptance.'] : [])],
   };
   const persist = (type, details = {}) => {
     state.events.push({ sequence: state.events.length + 1, at: new Date().toISOString(), type, ...details });
@@ -49,8 +51,11 @@ export async function executePlan(plan, directory, {
   let candidate;
   let current;
   let phase = 'context';
-  const route = plan.waves.flat();
-  const remainingStages = () => route.filter((id) => !state.tasks.some((task) => task.id === id));
+  const initialRoute = plan.waves.flat();
+  const candidateStages = initialRoute.slice(initialRoute.indexOf('implement'));
+  const route = initialRoute.map((id) => ({ id, attempt: 1 }));
+  const remainingStages = () => route.filter(({ id, attempt }) => !state.tasks.some((task) => task.id === id && task.attempt === attempt)).map(({ id }) => id);
+  let candidateChecks = [];
   const toolTarget = (call, input) => {
     if (['source.read', 'source.search'].includes(call.name)
       && input.context.files.some((file) => file.path === call.arguments?.path)) return { target: call.arguments.path };
@@ -72,22 +77,26 @@ export async function executePlan(plan, directory, {
     state.capabilities = capabilityRecord;
     persist('capabilities.verified');
     onProgress({ type: 'preflight.completed', platform: plan.platform });
-    for (const [position, id] of route.entries()) {
+    for (const [position, { id, attempt }] of route.entries()) {
       phase = 'task';
-      const plannedTask = plan.tasks.find((entry) => entry.id === id);
+      const plannedTask = executionTask(plan.tasks.find((entry) => entry.id === id), attempt, state.quality);
+      const stagePrefix = attemptPrefix(id, attempt);
+      if (id === 'implement') candidateChecks = [];
       const taskStartedAt = Date.now();
       const taskDeadline = Math.min(started + timeoutMs, taskStartedAt + stepTimeoutMs);
-      current = { stage: id, role: plannedTask.role, index: position + 1, total: route.length, platform: plan.platform,
+      current = { stage: id, attempt, role: plannedTask.role, index: position + 1, total: route.length, platform: plan.platform,
         startedAt: taskStartedAt, deadlineAt: taskDeadline, estimate: estimates.steps.find((step) => step.stage === id) };
       requireValue(!signal?.aborted, 'Run was cancelled.');
       const remaining = timeoutMs - (Date.now() - started);
       requireValue(remaining > 0, 'Run exceeded its deadline.');
       requireValue(state.budget.usedTaskDispatches < state.budget.maxTaskDispatches, 'Run exhausted its task-dispatch budget.');
+      const priorToolCalls = state.tasks.filter((task) => task.id === id)
+        .reduce((total, task) => total + task.turns.filter((turn) => turn.toolRevision).length, 0);
       const history = [], checks = [], usages = [], events = [];
       const nextInput = () => taskInput(plan, { ...plannedTask,
-        budget: { ...state.budget, usedTaskDispatches: state.budget.usedTaskDispatches + 1 } },
+        budget: { ...state.budget, usedTaskDispatches: state.budget.usedTaskDispatches + 1, usedToolCalls: priorToolCalls + history.length } },
       candidate?.context ?? context, results, candidate, history, checks);
-      active = { id, taskId: plannedTask.taskId, attempt: 1, executionStatus: 'running', turns: [] };
+      active = { id, taskId: plannedTask.taskId, attempt, executionStatus: 'running', turns: [] };
       state.tasks.push(active);
       persist('task.started', { taskId: plannedTask.taskId });
       const checksInput = nextInput();
@@ -107,7 +116,8 @@ export async function executePlan(plan, directory, {
         }
       }
       validateCheckEvidence(checks, checksInput, plan.config);
-      immutable(`${id}.checks.json`, checks);
+      immutable(`${stagePrefix}.checks.json`, checks);
+      if (id === 'validate') candidateChecks = checks;
       active.checkEvidenceRevision = digest(JSON.stringify(checks));
       let input, result;
       for (let round = 1; ; round++) {
@@ -115,7 +125,7 @@ export async function executePlan(plan, directory, {
         requireValue(Date.now() < taskDeadline, 'Task exceeded its deadline across worker and tool turns.');
         requireValue(state.budget.usedTaskDispatches < state.budget.maxTaskDispatches, 'Run exhausted its task-dispatch budget.');
         input = nextInput();
-        const prefix = `${id}.turn-${round}`;
+        const prefix = `${stagePrefix}.turn-${round}`;
         immutable(`${prefix}.input.json`, input);
         const turn = { round, inputRevision: input.inputRevision, responseRevision: null, toolRevision: null };
         active.turns.push(turn);
@@ -137,6 +147,8 @@ export async function executePlan(plan, directory, {
               onProgress({ type: 'worker.activity', ...current, turn: round, activity });
             } });
         } finally { acceptingActivity = false; }
+        requireValue(!signal?.aborted, 'Run was cancelled.');
+        requireValue(Date.now() < taskDeadline, 'Task exceeded its deadline across worker and tool turns.');
         result = validateResponse(response.result, input);
         const savedResponse = { result, usage: response.usage ?? null };
         immutable(`${prefix}.response.json`, savedResponse);
@@ -153,7 +165,7 @@ export async function executePlan(plan, directory, {
           usage: usageSummary([savedResponse.usage]), totals: { ...state.usage }, dispatches: state.budget.usedTaskDispatches });
         phase = 'task';
         if (result.kind !== 'tool') break;
-        requireValue(history.length < toolLimit(plan.config), 'Task exhausted its tool-call budget.');
+        requireValue(priorToolCalls + history.length < toolLimit(plan.config), 'Task exhausted its tool-call budget across revision attempts.');
         requireValue(state.budget.usedTaskDispatches < state.budget.maxTaskDispatches,
           'No dispatch budget remains to consume a tool result.');
         requireValue(!signal?.aborted && Date.now() < taskDeadline, 'Task was cancelled or exceeded its tool deadline.');
@@ -174,22 +186,22 @@ export async function executePlan(plan, directory, {
         onProgress({ type: 'tool.completed', ...progress, status: output.output.status ?? output.status });
         phase = 'task';
       }
-      immutable(`${id}.input.json`, input);
+      immutable(`${stagePrefix}.input.json`, input);
       if (id === 'implement' && result.outcome !== 'blocked') {
         requireValue(snapshotRepository(plan.snapshot.root).identity === plan.snapshot.identity, 'Repository changed before candidate creation; results are stale.');
-        candidate = createCandidate(plan, context, result.changes);
+        candidate = createCandidate(plan, context, result.changes, candidate);
+        requireValue(!state.candidates.some((entry) => entry.revision === candidate.revision), 'Rework must produce a new candidate revision.');
         const { patch, ...record } = candidate;
-        immutable('candidate.json', record);
-        const patchFile = path.join(executionRoot, 'candidate.patch');
+        immutable(`${candidatePrefix(attempt)}.json`, record);
+        const patchFile = path.join(executionRoot, `${candidatePrefix(attempt)}.patch`);
         writeFileSync(patchFile, patch, { flag: 'wx', mode: 0o600 });
-        state.candidate = { revision: candidate.revision, baseSnapshot: candidate.baseSnapshot,
-          contextRevision: candidate.context.revision, changedPaths: candidate.changes.map((change) => change.path),
-          status: 'proposed', patch: patchFile, patchRevision: digest(patch) };
+        state.candidate = candidateState(candidate, executionRoot, attempt);
+        state.candidates.push(state.candidate);
         persist('candidate.proposed', { candidateRevision: candidate.revision });
       }
       const artifact = { stage: id, ...result, usage: usageSummary(usages) };
-      immutable(`${id}.result.json`, artifact);
-      immutable(`${id}.events.json`, events);
+      immutable(`${stagePrefix}.result.json`, artifact);
+      immutable(`${stagePrefix}.events.json`, events);
       results.push(artifact);
       active.executionStatus = 'completed';
       active.outcome = result.outcome;
@@ -203,7 +215,7 @@ export async function executePlan(plan, directory, {
       if (register) {
         state.integrations = integrationSummary(parseIntegrationRegister(register.content, input));
       }
-      for (const output of result.artifacts) state.artifacts.push({ id: `${id}/${output.type}`, type: output.type, revision: digest(JSON.stringify(output)), owner: plannedTask.taskId });
+      for (const output of result.artifacts) state.artifacts.push({ id: `${stagePrefix}/${output.type}`, type: output.type, revision: digest(JSON.stringify(output)), owner: plannedTask.taskId });
       persist('task.completed', { taskId: plannedTask.taskId, ...(continued ? { continued: true } : {}) });
       onProgress({ type: 'task.completed', ...current, outcome: result.outcome,
         artifacts: result.artifacts.map(({ type }) => type), checks: active.checkStatus,
@@ -211,16 +223,31 @@ export async function executePlan(plan, directory, {
         elapsedMs: Math.max(0, Date.now() - current.startedAt) });
       active = null;
       if (register) onProgress({ type: 'integrations.discovered', summary: structuredClone(state.integrations) });
-      if ((result.outcome === 'blocked' && !continued) || checksFailed) {
+      const checkBlocked = checks.some((record) => record.output.output.status === 'blocked');
+      if ((result.outcome === 'blocked' && !continued) || checkBlocked || (checksFailed && plan.budget.maxReworkRounds === 0)) {
         state.executionStatus = 'blocked'; state.qualityOutcome = 'blocked';
         break;
+      }
+      if (proposing && id === candidateStages.at(-1)) {
+        state.quality = qualityGate(plan, attempt, candidate, results, candidateChecks, state.quality);
+        immutable(`${qualityPrefix(attempt)}.json`, state.quality);
+        state.qualityHistory.push(state.quality);
+        persist('candidate.assessed', { candidateRevision: candidate.revision, attempt, status: state.quality.status });
+        if (state.quality.retryable && attempt <= plan.budget.maxReworkRounds) {
+          route.push(...candidateStages.map((stage) => ({ id: stage, attempt: attempt + 1 })));
+          persist('rework.planned', { candidateRevision: candidate.revision, attempt: attempt + 1 });
+          onProgress({ type: 'rework.planned', ...current, nextAttempt: attempt + 1 });
+        } else if (state.quality.status !== 'ready' && plan.budget.maxReworkRounds > 0) {
+          state.executionStatus = 'blocked'; state.qualityOutcome = 'blocked';
+          break;
+        }
       }
     }
     phase = 'finalize';
     requireValue(snapshotRepository(plan.snapshot.root).identity === plan.snapshot.identity, 'Repository changed during execution; results are stale.');
     if (state.executionStatus === 'running') {
       state.executionStatus = 'completed';
-      state.qualityOutcome = results.some((result) => result.findings.length || result.outcome === 'blocked') ? 'findings' : 'limited';
+      state.qualityOutcome = qualityOutcome(results, state.quality);
     }
     persist('execution.finished');
     onProgress({ type: 'execution.finished', ...current, status: state.executionStatus, remainingStages: remainingStages(),

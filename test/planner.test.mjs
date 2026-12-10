@@ -14,6 +14,7 @@ const example = JSON.parse(readFileSync(new URL('../examples/feature.json', impo
 const config = (workflow = 'feature') => ({
   ...structuredClone(example), workflow,
   authorization: { applicationChanges: ['feature', 'fix'].includes(workflow), testExecution: false },
+  budget: { ...example.budget, maxReworkRounds: ['feature', 'fix'].includes(workflow) ? example.budget.maxReworkRounds : 0 },
 });
 const fakeSnapshot = { root: '/synthetic', baseRevision: null, identity: 'synthetic-candidate', fileCount: 0 };
 

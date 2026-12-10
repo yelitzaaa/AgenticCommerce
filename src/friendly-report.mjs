@@ -25,11 +25,15 @@ export function renderSummary(record) {
   lines.push(formatProgress({ type: 'execution.finished', status: record.executionStatus,
     totals: record.usage ?? { reportedTasks: 0, inputTokens: 0, outputTokens: 0 }, dispatches: record.budget?.usedTaskDispatches ?? 0 }));
   if (record.integrations) lines.push(`Integrations: ${record.integrations.integrationCount} systems, ${record.integrations.flowCount} flows, ${record.integrations.blockingActions} blocking actions, ${record.integrations.unknowns} unknowns. Access/runtime states are supplied reports; live checks have not run.`);
-  const findings = (record.results ?? []).flatMap((result) => result.findings);
+  const original = record.acceptance ? (record.results ?? []).slice(0, record.results.findIndex((result) => result.stage === 'implement')) : record.results ?? [];
+  const findings = [...original.flatMap((result) => result.findings), ...(record.acceptance?.findings ?? [])];
   lines.push(`Findings: ${findings.length}`);
   for (const finding of findings.slice(0, 3)) lines.push(`  ${finding.severity}: ${finding.message}`);
   for (const action of (record.integrations?.followUps ?? []).slice(0, 3)) lines.push(`Next: ${action.description} | owner: ${action.owner ?? 'unassigned'}`);
   if (record.candidate) lines.push(`Proposed files: ${record.candidate.changedPaths.map(displayPath).join(', ')}`);
+  if (record.acceptance) lines.push(`Candidate attempt: ${record.acceptance.attempt}; proposal gate: ${record.acceptance.status}; acceptance coverage: ${record.acceptance.coverage}. Full delivery acceptance is unverified.`,
+    `Earlier attempts remain historical evidence. Rework rounds used: ${record.reworkRoundsUsed ?? record.acceptance.attempt - 1}.`);
+  if (record.acceptanceCurrent === false && record.candidate) lines.push(`Current candidate attempt ${record.candidate.attempt} has no completed gate. Any displayed acceptance gate belongs to an earlier candidate.`);
   lines.push(`Evidence: ${displayPath(record.savedRun)}`);
   return `${clean(lines.join('\n'))}\n`;
 }
@@ -78,7 +82,7 @@ export function renderReport(record) {
   const sections = ['# AgenticCommerce workflow report', renderSummary(record).trimEnd(),
     'Completed analysis does not establish full Commerce runtime or release readiness. Proposed changes remain subject to separate guarded application.'];
   for (const result of record.results ?? []) {
-    sections.push(`## ${labels[result.stage] ?? result.stage}`, `Outcome: ${result.outcome}`);
+    sections.push(`## ${labels[result.stage] ?? result.stage}${result.attempt > 1 ? ` (attempt ${result.attempt})` : ''}`, `Outcome: ${result.outcome}`);
     for (const artifact of result.artifacts) {
       sections.push(`### ${artifact.type}`, artifact.type === 'integration-register'
         ? integrationReport(JSON.parse(artifact.content)) : artifact.content);

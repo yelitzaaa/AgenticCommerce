@@ -63,9 +63,19 @@ export function candidatePatch(candidate) {
     candidate.context.files.find((file) => file.path === change.path).content)).join('');
 }
 
-export function createCandidate(plan, context, changes) {
+export function createCandidate(plan, context, changes, previous = null) {
   requireValue(['feature', 'fix'].includes(plan.config.workflow) && plan.config.authorization.applicationChanges,
     'Candidate proposals require an authorized feature or fix workflow.');
+  if (previous) {
+    requireValue(previous.revision === candidateRevision(previous) && previous.baseSnapshot === plan.snapshot.identity
+      && previous.baseContextRevision === context.revision, 'Previous candidate does not match the original snapshot.');
+    validateChanges(changes, { paths: plan.config.scope.writePaths ?? plan.config.scope.paths, context: previous.context });
+    const replacements = new Map(changes.map((change) => [change.path, change.content]));
+    changes = context.files.flatMap((file) => {
+      const content = replacements.get(file.path) ?? previous.context.files.find((entry) => entry.path === file.path).content;
+      return digest(content) === file.hash ? [] : [{ path: file.path, beforeHash: file.hash, content }];
+    });
+  }
   validateChanges(changes, { paths: plan.config.scope.writePaths ?? plan.config.scope.paths, context });
   requireValue(changes.length > 0, 'A candidate requires at least one replacement.');
   const replacements = new Map(changes.map((change) => [change.path, change]));

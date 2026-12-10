@@ -4,6 +4,7 @@ import { requireValue } from './contracts.mjs';
 import { candidatePatch, candidateRevision } from './candidate.mjs';
 import { digest, snapshotRepository, stateDirectory } from './snapshot.mjs';
 import { integrationSummary, parseIntegrationRegister } from './integrations.mjs';
+import { candidatePrefix, candidateState, qualityPrefix } from './rework.mjs';
 
 export function savePlan(plan) {
   requireValue(plan.snapshot, 'Persistent plans currently require a Git repository.');
@@ -41,12 +42,29 @@ export function loadExecution(directory, plan = loadPlan(directory)) {
       && Array.isArray(execution.events) && execution.events.length > 0
       && execution.events.every((event, index) => event.sequence === index + 1), 'Execution record does not match its saved plan.');
     if (execution.candidate) {
-      const candidate = JSON.parse(readFileSync(path.join(path.dirname(executionFile), 'candidate.json'), 'utf8'));
-      const patchFile = path.resolve(path.dirname(executionFile), 'candidate.patch');
-      requireValue(candidate.revision === execution.candidate.revision && candidate.revision === candidateRevision(candidate)
-        && candidate.baseSnapshot === plan.snapshot.identity && candidate.context.revision === execution.candidate.contextRevision
-        && execution.candidate.patch === patchFile && digest(readFileSync(patchFile)) === execution.candidate.patchRevision
-        && digest(candidatePatch(candidate)) === execution.candidate.patchRevision, 'Saved candidate or patch is inconsistent.');
+      const root = path.dirname(executionFile);
+      requireValue(Array.isArray(execution.candidates) && execution.candidates.length > 0
+        && execution.candidates.length <= plan.budget.maxReworkRounds + 1
+        && JSON.stringify(execution.candidate) === JSON.stringify(execution.candidates.at(-1)),
+      'Saved candidate history is inconsistent; older contracts require a fresh run.');
+      for (const [index, accepted] of execution.candidates.entries()) {
+        const attempt = index + 1;
+        const candidate = JSON.parse(readFileSync(path.join(root, `${candidatePrefix(attempt)}.json`), 'utf8'));
+        const patch = readFileSync(path.join(root, `${candidatePrefix(attempt)}.patch`), 'utf8');
+        requireValue(candidate.revision === candidateRevision(candidate) && candidate.baseSnapshot === plan.snapshot.identity
+          && candidate.baseContextRevision === execution.contextRevision
+          && candidate.context.revision === digest(JSON.stringify(candidate.context.files))
+          && candidatePatch(candidate) === patch
+          && JSON.stringify(candidateState({ ...candidate, patch }, root, attempt)) === JSON.stringify(accepted),
+        'Saved candidate or patch is inconsistent.');
+      }
+      requireValue(Array.isArray(execution.qualityHistory) && execution.qualityHistory.length <= execution.candidates.length
+        && JSON.stringify(execution.quality) === JSON.stringify(execution.qualityHistory.at(-1)), 'Saved candidate quality history changed.');
+      for (const [index, quality] of execution.qualityHistory.entries()) {
+        requireValue(quality.attempt === index + 1 && quality.candidateRevision === execution.candidates[index].revision
+          && JSON.stringify(JSON.parse(readFileSync(path.join(root, `${qualityPrefix(index + 1)}.json`), 'utf8'))) === JSON.stringify(quality),
+        'Saved candidate acceptance gate changed.');
+      }
     }
     const profile = execution.tasks?.find(({ id }) => id === 'profile');
     if (plan.tasks.find(({ id }) => id === 'profile')?.outputs.includes('integration-register') && profile?.executionStatus === 'completed') {
@@ -76,7 +94,7 @@ export function loadApplication(directory, plan, execution) {
     && ['applying', 'applied', 'failed', 'recovery-required'].includes(record.applicationStatus)
     && Array.isArray(record.events) && record.events.length > 0 && record.events.every((event, index) => event.sequence === index + 1),
   'Application record does not match its saved run.');
-  const candidate = JSON.parse(readFileSync(path.join(directory, 'execution', 'candidate.json'), 'utf8'));
+  const candidate = JSON.parse(readFileSync(path.join(directory, 'execution', `${candidatePrefix(execution.candidate.attempt)}.json`), 'utf8'));
   requireValue(record.qualityOutcome === execution.qualityOutcome && Array.isArray(record.targets)
     && record.targets.length === candidate.changes.length && record.targets.every((target, index) => {
       const change = candidate.changes[index];
@@ -106,8 +124,11 @@ export function inspectPlan(directory) {
     return { runId: plan.runId, ...selection, snapshotCurrent, executionStatus: execution.executionStatus,
       qualityOutcome: execution.qualityOutcome, budget: execution.budget,
       ...(execution.integrations ? { integrations: execution.integrations } : {}),
+      ...(execution.quality ? { acceptance: execution.quality } : {}),
+      acceptanceCurrent: Boolean(execution.quality && execution.quality.candidateRevision === execution.candidate?.revision),
+      reworkRoundsUsed: Math.max(0, (execution.candidates?.length ?? 0) - 1),
       checks: execution.tasks.filter((task) => task.checkStatus && task.checkStatus !== 'not-run')
-        .map((task) => ({ stage: task.id, status: task.checkStatus, evidenceRevision: task.checkEvidenceRevision })),
+        .map((task) => ({ stage: task.id, attempt: task.attempt, status: task.checkStatus, evidenceRevision: task.checkEvidenceRevision })),
       ...(execution.candidate ? { candidate: execution.candidate } : {}),
       ...(application ? { applicationStatus: application.applicationStatus, applicationDirectory: path.resolve(directory, 'application') } : {}),
       directory: path.resolve(directory, 'execution') };

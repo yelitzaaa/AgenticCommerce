@@ -56,7 +56,7 @@ This is an illustrative conversation, not a fabricated agent result. The focus c
 
 Pause at the confirmation to explain what the command will read and what it may do. Confirming uses the configured platform's real service and usage allowance. Agent output, token reports and elapsed time depend on the service. Discovery may finish with findings or a blocker; present that actual outcome. `--preview`, `--yes`, and `--json` skip the discovery questions and inline setup; use the ordinary interactive demo for the presentation.
 
-Before confirmation, the workers-and-tools section lists every planned step, worker role, loaded skill, available tool, and expected artifact. During the run, actual worker turns, tool calls, saved artifacts and step outcomes appear with reported token usage. Listed tools are available capabilities; a tool is called only when an actual call is shown.
+Before confirmation, a concise summary shows the exact source, planned team, rough total estimate, permissions, and budgets. Add `--verbose` to demo or discovery for per-step estimates, skills, available tools, and expected artifacts. During the run, actual worker turns, tool calls, saved artifacts and step outcomes appear with reported token usage. Listed tools are available capabilities; a tool is called only when an actual call is shown.
 
 Each step has a rough time range calculated from its type and scoped source size. The ranges are labelled uncalibrated; they do not promise a finish time or stop a step. The friendly run deadline follows the total upper estimate plus 30 seconds within 300–600 seconds. The separate per-step deadline defaults to 180 seconds within the remaining run budget. You can select different limits with `commerce demo --timeout-seconds 600 --step-timeout-seconds 240`. A timing notice identifies budgets below an estimated upper range. Live session/response status events, approved tool targets, elapsed loading time and actual step durations show observable progress without exposing model reasoning or raw response text.
 
@@ -152,6 +152,8 @@ Run `commerce demo` again to start with a fresh project. It retains earlier demo
 | Multiple platform adapters | Codex has prior authenticated execution evidence; Copilot authenticated service execution and Claude native/authenticated compatibility remain unverified |
 | Integration discovery | Supplied evidence inventory, without live ERP verification |
 | Reported input/output tokens | No billing prices, spend guarantee, or separate per-skill usage |
-| Scoped proposals, reviews and application guards | Full acceptance coverage, automatic rework/resume and Commerce runtime verification remain future work |
+| Scoped proposals, revision-bound acceptance evidence, opt-in rework and application guards | Rework is disabled by default and limited to two additional rounds; automatic resume and Commerce runtime verification remain unsupported |
 
 For implementation questions, open [architecture](architecture.md). For ordinary project setup, use the [usage guide](adobe-commerce-workflow.md).
+
+For pilot onboarding, platform support and evidence boundaries, use the [pilot guide](pilot.md).

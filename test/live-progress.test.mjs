@@ -54,9 +54,9 @@ function syntheticExecutor(seen) {
   };
 }
 
-test('friendly execution distinguishes all planned workers and tools from actual broker calls', async (t) => {
+test('verbose friendly execution distinguishes planned workers and tools from actual broker calls', async (t) => {
   const f = await fixture(t), seen = [];
-  const run = await f.run(['adobe', 'discovery', '--yes'], { execute: syntheticExecutor(seen) });
+  const run = await f.run(['adobe', 'discovery', '--yes', '--verbose'], { execute: syntheticExecutor(seen) });
   const plan = seen[0], route = plan.waves.flat();
   assert.equal(run.result.executionStatus, 'completed');
   assert.match(run.stdout, /Planned steps \(work has not started\)/);
@@ -159,9 +159,40 @@ test('Adobe discovery finishes work planning and security after a design prerequ
   assert.equal(readFileSync(path.join(f.root, source), 'utf8'), original);
 });
 
-test('preview lists every planned worker, skill and tool without launching execution or saving a run', async (t) => {
+test('default confirmation stays concise while retaining exact scope, permissions, timing and budgets', async (t) => {
   const f = await fixture(t);
-  const preview = await f.run(['adobe', 'discovery', '--preview'], {
+  const options = { execute: () => assert.fail('Preview must not execute workers'), output: sink(true), error: sink(true) };
+  const preview = await f.run(['adobe', 'discovery', '--preview', '--no-animate'], options);
+  const verbose = await f.run(['adobe', 'discovery', '--preview', '--no-animate', '--verbose'], {
+    ...options, output: sink(true), error: sink(true),
+  });
+  assert.deepEqual(preview.plan.config, verbose.plan.config);
+  assert.match(preview.stdout, /REVIEW BEFORE STARTING/);
+  assert.ok(preview.stdout.includes(`Checkout: ${JSON.stringify(f.root)}`));
+  assert.ok(preview.stdout.includes(JSON.stringify(source)));
+  for (const id of preview.plan.waves.flat()) {
+    assert.ok(preview.stdout.includes(stageLabel(id)));
+    assert.ok(preview.stdout.includes(preview.plan.tasks.find((task) => task.id === id).role));
+  }
+  assert.match(preview.stdout, /Permissions: read supplied source and propose artifacts; project commands\/tests off; live integration access off/);
+  assert.match(preview.stdout, /Budget: at most 12 model turns, one broker call per stage across attempts/);
+  assert.match(preview.stdout, /run deadline/);
+  assert.match(preview.stdout, /Step deadline:/);
+  assert.match(preview.stdout, /Estimated total:.*rough; uncalibrated/);
+  assert.match(preview.stdout, /Add --verbose/);
+  assert.doesNotMatch(preview.stdout, /WORKERS AND TOOLS|Expected artifacts:|Available tools:|Skills:/);
+  assert.ok(preview.stdout.split('\n').length < verbose.stdout.split('\n').length / 2,
+    'The default confirmation should use less than half the detailed output');
+  const fix = await f.run(['adobe', 'fix', 'Correct the scoped note', '--write', source,
+    '--rework-rounds', '1', '--preview', '--no-animate']);
+  assert.ok(fix.stdout.includes(`Permissions: propose replacements for ${JSON.stringify(source)}`));
+  assert.match(fix.stdout, /Rework: up to 1 additional candidate rounds/);
+  assert.equal(latestRun(f.root), null);
+});
+
+test('verbose preview lists every planned worker, skill and tool without launching execution or saving a run', async (t) => {
+  const f = await fixture(t);
+  const preview = await f.run(['adobe', 'discovery', '--preview', '--verbose'], {
     execute: () => assert.fail('Preview must not execute a worker or capability probe'),
   });
   const route = preview.plan.waves.flat();

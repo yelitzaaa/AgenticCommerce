@@ -47,6 +47,7 @@ export const securityAreas = [
 
 export function selectStages(config) {
   const stages = workflows[config.workflow]();
+  if (config.acceptanceCriteria) stages.find(({ id }) => id === 'validate').outputs.push('acceptance-coverage');
   if (config.security.assessment !== 'not-required' || config.security.areas.length) {
     const dependency = stages.some(({ id }) => id === 'implement') ? 'implement'
       : stages.some(({ id }) => id === 'design') ? 'design' : 'profile';

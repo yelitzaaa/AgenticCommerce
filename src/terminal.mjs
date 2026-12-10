@@ -28,6 +28,16 @@ export const formatDuration = (seconds) => {
 };
 export const formatEstimate = (estimate) => `${formatDuration(estimate.minSeconds)}–${formatDuration(estimate.maxSeconds)}`;
 
+export function formatExecutionSummary(plan, timing) {
+  const route = plan.waves.flat();
+  return [
+    'Planned steps (work has not started):',
+    ...route.map((id, index) => `${index + 1}. ${stageLabel(id)} · ${plan.tasks.find((task) => task.id === id).role}`),
+    ...(timing ? [`Estimated total: ${formatDuration(timing.totalMinSeconds)}–${formatDuration(timing.totalMaxSeconds)} (rough; uncalibrated)`] : []),
+    'Add --verbose for per-step estimates, skills, available tools and artifacts.',
+  ].join('\n');
+}
+
 export function formatExecutionPlan(plan, timing) {
   const route = plan.waves.flat();
   return [
@@ -47,6 +57,7 @@ export function formatExecutionPlan(plan, timing) {
     'Available tools are permissions, not evidence of a tool call.',
     'Actual worker turns and broker calls appear as they run.',
     'Token usage is per model turn; per-skill usage is unavailable.',
+    ...(plan.budget.maxReworkRounds > 0 ? [`Rework: up to ${plan.budget.maxReworkRounds} additional candidate rounds within the same budgets. Later attempts are planned only after an actionable rejection.`] : []),
     ...(timing ? [`Estimated total: ${formatDuration(timing.totalMinSeconds)}–${formatDuration(timing.totalMaxSeconds)}`,
       'Rough estimates use stage type and scoped source size, not measured speed.',
       'Provider latency and tool continuations can exceed these ranges.'] : []),
@@ -62,6 +73,7 @@ function runUsage(usage, dispatches) {
 }
 
 export function formatProgress(event) {
+  if (event.type === 'rework.planned') return `Candidate rejected; planning authorized attempt ${event.nextAttempt}. Review and checks will use the new revision. Shared budgets remain in effect.`;
   if (event.type === 'preflight.started') return `Checking platform: ${event.platform} capability probe`;
   if (event.type === 'preflight.completed') return `Platform ready: ${event.platform} capability probe passed`;
   if (event.type === 'task.started') {
@@ -70,7 +82,7 @@ export function formatProgress(event) {
     const estimate = event.estimate ? `\nEstimated step time: ${formatEstimate(event.estimate)} (${event.estimate.basis})` : '';
     const deadline = Number.isFinite(event.deadlineAt) && Number.isFinite(event.startedAt)
       ? `\nEffective step deadline: ${formatDuration((event.deadlineAt - event.startedAt) / 1000)} (within the remaining run budget)` : '';
-    return `${step}Running: ${event.stage} (${event.role}) | skills: ${event.skills.length ? event.skills.join(', ') : 'none'}${tools}${goals[event.stage] ? `\nGoal: ${goals[event.stage]}` : ''}${estimate}${deadline}`;
+    return `${step}Running: ${event.stage} (${event.role})${event.attempt > 1 ? ` | attempt ${event.attempt}` : ''} | skills: ${event.skills.length ? event.skills.join(', ') : 'none'}${tools}${goals[event.stage] ? `\nGoal: ${goals[event.stage]}` : ''}${estimate}${deadline}`;
   }
   if (event.type === 'worker.started') {
     return `Worker started: ${event.role} | ${event.stage} turn ${event.turn} | ${event.platform}`;

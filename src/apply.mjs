@@ -9,6 +9,7 @@ import { createPlan } from './planner.mjs';
 import { digest, snapshotRepository, stateDirectory } from './snapshot.mjs';
 import { loadApplication, loadExecution, loadPlan } from './store.mjs';
 import { replayTaskSession } from './tool-session.mjs';
+import { attemptPrefix, candidatePrefix, candidateState, executionTask, qualityGate, qualityOutcome, qualityPrefix } from './rework.mjs';
 
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const equal = (left, right) => JSON.stringify(left) === JSON.stringify(right);
@@ -26,6 +27,7 @@ export function loadVerifiedProposal(directory) {
   requireValue(equal(plan.tasks, expectedTasks) && equal(plan.waves, canonical.waves)
     && plan.platform === canonical.platform && plan.client === plan.platform && plan.domain === canonical.domain
     && plan.requestRevision === canonical.requestRevision && equal(plan.domainProfile, canonical.domainProfile)
+    && equal(plan.executionContract, canonical.executionContract)
     && equal(plan.integrationContract, canonical.integrationContract)
     && equal(plan.budget, canonical.budget), 'Saved workflow contracts changed; generate a fresh run.');
   const execution = loadExecution(directory, plan);
@@ -41,43 +43,66 @@ export function loadVerifiedProposal(directory) {
   const manifest = [];
   const usageTotals = { reportedTasks: 0, inputTokens: 0, outputTokens: 0 };
   let candidate;
-  const order = plan.waves.flat();
+  const initialRoute = plan.waves.flat();
+  const candidateStages = initialRoute.slice(initialRoute.indexOf('implement'));
+  const order = initialRoute.map((id) => ({ id, attempt: 1 }));
+  const candidates = [], qualityHistory = [], toolCalls = new Map();
+  let quality, candidateChecks = [];
   let usedDispatches = 0;
-  requireValue(execution.tasks.length === order.length,
-    'The saved workflow has missing or extra task executions.');
-  for (const [index, id] of order.entries()) {
-    const task = plan.tasks.find((entry) => entry.id === id);
+  for (const [index, { id, attempt }] of order.entries()) {
+    const task = executionTask(plan.tasks.find((entry) => entry.id === id), attempt, quality);
+    const prefix = attemptPrefix(id, attempt);
+    if (id === 'implement') candidateChecks = [];
     const accepted = execution.tasks[index];
+    requireValue(accepted && accepted.id === id && accepted.taskId === task.taskId && accepted.attempt === attempt,
+      'The saved workflow has missing, reordered, or inconsistent task attempts.');
     const replay = replayTaskSession({ plan, task, context: candidate?.context ?? context, results, candidate, accepted,
-      read: (name) => readJson(path.join(root, name)), usedDispatches });
+      read: (name) => readJson(path.join(root, name)), usedDispatches, usedToolCalls: toolCalls.get(id) ?? 0 });
     const { input, result } = replay;
     usedDispatches += replay.dispatches;
-    requireValue(equal(readJson(path.join(root, `${id}.input.json`)), input)
+    toolCalls.set(id, (toolCalls.get(id) ?? 0) + replay.toolCalls);
+    if (id === 'validate') candidateChecks = replay.checks;
+    requireValue(equal(readJson(path.join(root, `${prefix}.input.json`)), input)
       && accepted.id === id && accepted.taskId === task.taskId && accepted.executionStatus === 'completed'
       && accepted.inputRevision === input.inputRevision, 'Saved task inputs or execution order changed.');
-    const saved = readJson(path.join(root, `${id}.result.json`));
+    const saved = readJson(path.join(root, `${prefix}.result.json`));
     requireValue(saved.stage === id && accepted.resultRevision === digest(JSON.stringify(saved)), 'Saved task result changed.');
     const { stage, usage, ...body } = saved;
     requireValue(equal(body, result) && equal(usage, replay.usage) && equal(accepted.usage, replay.usage)
-      && accepted.checkStatus === (input.checkEvidence.length ? 'passed' : 'not-run'), 'Saved final result, check status, or tool-turn usage changed.');
-    requireValue(result.outcome !== 'blocked' && accepted.outcome === result.outcome && accepted.attempt === 1,
+      && accepted.checkStatus === (replay.checks.length ? replay.checks.some((record) => record.output.output.status !== 'passed') ? 'failed' : 'passed' : 'not-run'),
+    'Saved final result, check status, or tool-turn usage changed.');
+    requireValue(result.outcome !== 'blocked' && accepted.outcome === result.outcome
+      && replay.checks.every((record) => record.output.output.status !== 'blocked'),
       'A blocked or inconsistent task cannot authorize application.');
-    if (id === 'implement' || candidate) requireValue(result.outcome === 'delivered' && result.findings.length === 0,
-      'Candidate implementation, review, QA, security, and closeout must have no unresolved findings.');
-    if (id === 'implement') candidate = createCandidate(plan, context, result.changes);
-    for (const output of result.artifacts) manifest.push({ id: `${id}/${output.type}`, type: output.type,
+    if (id === 'implement') {
+      candidate = createCandidate(plan, context, result.changes, candidate);
+      requireValue(!candidates.some((entry) => entry.revision === candidate.revision), 'Rework repeated an earlier candidate.');
+      requireValue(equal(readJson(path.join(root, `${candidatePrefix(attempt)}.json`)), (({ patch, ...record }) => record)(candidate))
+        && readFileSync(path.join(root, `${candidatePrefix(attempt)}.patch`), 'utf8') === candidate.patch,
+      'Candidate does not match its validated implementation attempt.');
+      candidates.push(candidateState(candidate, root, attempt));
+    }
+    for (const output of result.artifacts) manifest.push({ id: `${prefix}/${output.type}`, type: output.type,
       revision: digest(JSON.stringify(output)), owner: task.taskId });
     usageTotals.reportedTasks += replay.reportedTurns;
     usageTotals.inputTokens += replay.inputTokens;
     usageTotals.outputTokens += replay.outputTokens;
     results.push(saved);
+    if (id === candidateStages.at(-1)) {
+      quality = qualityGate(plan, attempt, candidate, results, candidateChecks, quality);
+      requireValue(equal(readJson(path.join(root, `${qualityPrefix(attempt)}.json`)), quality), 'Saved candidate acceptance gate changed.');
+      qualityHistory.push(quality);
+      if (quality.retryable && attempt <= plan.budget.maxReworkRounds) {
+        order.push(...candidateStages.map((stage) => ({ id: stage, attempt: attempt + 1 })));
+      } else requireValue(quality.status === 'ready', 'Candidate implementation, review, QA, security, checks, and acceptance coverage must have no unresolved findings.');
+    }
   }
+  requireValue(execution.tasks.length === order.length, 'The saved workflow has extra task executions.');
   requireValue(equal(execution.budget, { ...plan.budget, usedTaskDispatches: usedDispatches })
-    && execution.qualityOutcome === (results.some((result) => result.findings.length) ? 'findings' : 'limited')
+    && execution.qualityOutcome === qualityOutcome(results, quality)
     && equal(execution.artifacts, manifest) && equal(execution.usage, usageTotals), 'Saved quality, artifact manifest, or usage totals changed.');
-  requireValue(candidate && equal(readJson(path.join(root, 'candidate.json')), (({ patch, ...record }) => record)(candidate))
-    && candidate.revision === execution.candidate.revision
-    && digest(candidate.patch) === execution.candidate.patchRevision, 'Candidate does not match the validated implementation.');
+  requireValue(candidate && equal(execution.candidates, candidates) && equal(execution.candidate, candidates.at(-1))
+    && equal(execution.qualityHistory, qualityHistory) && equal(execution.quality, quality), 'Saved candidate history or final acceptance changed.');
   return { directory, plan, execution, context, candidate };
 }
 

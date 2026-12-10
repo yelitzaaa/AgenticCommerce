@@ -42,6 +42,7 @@ export function createExecutionDisplay({ ui, platform, compact = false, animate 
         Number.isFinite(event.deadlineAt) && Number.isFinite(event.startedAt)
           ? `Deadline ${formatDuration((event.deadlineAt - event.startedAt) / 1000)}` : null].filter(Boolean);
       ui.panel(`${step(event)} · RUNNING`, [stageLabel(event.stage),
+        ...(event.attempt > 1 ? [`Candidate attempt ${event.attempt}`] : []),
         `Worker: ${event.role} · ${event.platform ?? platform}`, ...(timing.length ? [timing.join(' · ')] : [])], { stream: 'error' });
     } else if (event.type === 'worker.started') {
       line(`  Worker turn ${event.turn}`);
@@ -70,7 +71,7 @@ export function createExecutionDisplay({ ui, platform, compact = false, animate 
     } else if (event.type === 'task.failed') {
       line(`  ${step(event)} ${event.status.toUpperCase()} · ${event.phase}${Number.isFinite(event.elapsedMs) ? ` · after ${formatDuration(event.elapsedMs / 1000)}` : ''}\n`);
       current = null;
-    } else if (event.type === 'integrations.discovered') {
+    } else if (event.type === 'integrations.discovered' || event.type === 'rework.planned') {
       line(`  ${formatProgress(event)}`);
     } else if (event.type === 'execution.finished') {
       // Retain exact coverage, stop reason and pending steps, including partial usage.

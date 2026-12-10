@@ -6,6 +6,8 @@ AgenticCommerce takes a bounded development request through the relevant special
 
 **Current status: planning, review, bounded patch proposals, configured checks, and explicit local application.** The CLI validates requests, generates task envelopes and dependency waves, fingerprints a Git workspace, and saves run records. `run` dispatches separate Codex, Copilot, or Claude Code processes against explicitly supplied source files. Feature/fix runs produce an unapplied patch and independent analysis of its candidate; `apply` can update its original checkout after validation. Reusable skills supply selected domain procedures, and an orchestrator-owned tool broker enforces scoped source, patch, and configured-check access. Codex has been exercised against its authenticated service; Copilot has been exercised with the installed native CLI and a synthetic local provider, with authenticated Copilot service execution still unverified. Claude Code is an initial, unverified native adapter: process fixtures do not establish native CLI or authenticated service compatibility. Completed runs report limited analysis or findings, never verified application delivery.
 
+For the limited pilot, start with the [pilot guide](docs/pilot.md): no-model onboarding, platform profiles, reviewed proposals, troubleshooting, and feedback. Linux/Node 22 is the pilot reference environment; macOS/Windows native worker execution remains unverified. Commerce runtime integration and live ERP validation are deferred. Explicit acceptance coverage and opt-in bounded rework are available; the new rework loop has fixture evidence rather than a live-service demonstration.
+
 ## Quick start
 
 Requires Node.js 22 or newer and Git. There are no dependencies to install.
@@ -42,7 +44,7 @@ Discovery answers are saved as unverified user-reported context, not proof of ac
 
 For a no-model preview after setup, use `commerce adobe discovery --preview`. Preview and automation modes (`--yes` or `--json`) do not ask discovery questions or start inline setup; configure the project first. `--output auto|terminal|file` controls human reports on workflow runs and `commerce report`; it cannot be combined with `--json`.
 
-Before execution, the terminal lists every planned step, worker role, skill, available tool, and expected artifact. During execution, it shows actual worker turns, broker tool calls, saved artifacts, step outcomes, and reported token usage. Available tools are listed separately from tools actually called.
+Before execution, one concise confirmation shows the exact source, planned team, rough total estimate, permissions, and budgets. Add `--verbose` for per-step estimates, skills, available tools, and expected artifacts. During execution, actual worker turns, broker tool calls, saved artifacts, step outcomes, and reported token usage remain visible. Listed tools are permissions rather than evidence that a tool was called.
 
 Each step also shows a **rough, uncalibrated time range**, calculated from its type and the approved source size. These estimates are separate from hard deadlines. The friendly commands choose a total run deadline from the estimated upper range plus 30 seconds, bounded to 300–600 seconds; each step defaults to a 180-second deadline within the remaining run time. Override these with `--timeout-seconds 600 --step-timeout-seconds 240`. A timing notice appears when an estimated upper range exceeds the selected budget. Live activity reports validated model session/response events and approved source targets for tool calls; step completion reports actual elapsed time. No model reasoning or response text is printed by these activity events.
 
@@ -230,9 +232,31 @@ node bin/agentic-commerce.mjs plan examples/feature-checks.json --repo .
 node bin/agentic-commerce.mjs run examples/feature-checks.json --repo . --platform codex --timeout-seconds 300
 ```
 
-Its original fixture intentionally fails the specified behavior; checks run against the proposed candidate. Each configured command runs automatically once before candidate QA, and QA can retrieve the cached evidence through `check.run`. The model cannot omit a configured check, change its argv, or silently rerun it. A failed, blocked, or timed-out required check blocks application independently of the model's conclusion. Full acceptance evaluation and automatic rework remain future work.
+Its original fixture intentionally fails the specified behavior; checks run against the proposed candidate. Each configured command runs automatically once per candidate revision before QA, and QA can retrieve the cached evidence through `check.run`. The model cannot omit a configured check, change its argv, or silently rerun it. A failed, blocked, or timed-out required check blocks application of that candidate independently of the model's conclusion.
 
 Each check receives a temporary copy containing only scoped source and applicable `AGENTS.md`, plus separate temporary HOME/TMPDIR and a minimal environment. Changing or removing those source inputs blocks the check; temporary test artifacts may be created separately. Dependencies, vendor trees, credentials, project environment, and a Commerce/Warden runtime are not imported. Commands are spawned without shell interpolation and limited to configured time/output bounds. This is for explicitly trusted commands and code: it is not an operating-system sandbox, and filesystem/network access by that code is not isolated. A self-contained Node check does not validate Adobe Commerce compatibility.
+
+## Acceptance coverage and bounded rework
+
+Feature/fix requests can supply explicit `acceptanceCriteria`: each entry has a unique `id`, a `description`, and ordered `checkIds` naming configured checks. QA must return coverage for every criterion on the current candidate, with exact executed evidence revisions. A criterion can pass only with mapped successful checks and QA's assessment that they cover it. Empty mappings remain unverified and prevent application; omitted criteria mean acceptance coverage is not configured. Passing scoped checks never establishes complete Commerce delivery acceptance.
+
+`budget.maxReworkRounds: 0` disables rework. Explicitly selecting `1` or `2` permits that many additional candidate rounds after actionable independent review/QA/security findings or executed check failures. The orchestrator supplies stable finding IDs, prior gate evidence, and bounded check-output previews to the implementation worker. New replacements use the current candidate's hashes; unchanged earlier changes are retained in the cumulative patch against the original checkout. Repeated or empty cumulative candidates are refused.
+
+Each changed candidate receives fresh independent review, QA, activated security, and closeout. The originating independent role must disposition every inherited finding with current source evidence. Check evidence is never reused across candidate revisions. Dispatches, per-stage broker calls, usage, and the run deadline remain cumulative. Material blockers, missing coverage, invalid output, unavailable/timed-out checks, cancellation, source drift, and budget exhaustion stop execution; they do not trigger automatic retries. Exhausted rework leaves a blocked, unapplied proposal.
+
+Friendly commands expose the same opt-in without granting project-command permission:
+
+```bash
+commerce adobe fix "Orders are exported twice" --rework-rounds 1
+```
+
+For explicit criteria and configured checks, preview the synthetic advanced request:
+
+```bash
+node bin/agentic-commerce.mjs plan examples/feature-rework.json --repo .
+```
+
+Executing that request uses real selected-platform inference and its configured synthetic check; the preview does neither. Saved `candidate.json`/`.patch` and stage files remain the first attempt. Later attempts use `.attempt-2` and `.attempt-3` filenames. `quality*.json` preserves each gate, while inspection/reports identify the current candidate and any historical gate. Application reconstructs the exact authorized rounds and validates saved evidence without rerunning workers or commands. Older saved execution contracts require a fresh run before application. Interrupted runs still cannot resume automatically.
 
 ## Apply a reviewed candidate
 
@@ -299,4 +323,10 @@ node --test test/apply.test.mjs
 node --test test/skills.test.mjs
 ```
 
-See [architecture and roadmap](docs/architecture.md) for contracts and limitations. Remaining delivery work includes acceptance coverage, bounded rework, safe resume, and validation against a real Commerce runtime.
+The [CI workflow](.github/workflows/ci.yml) runs `node --test test/*.test.mjs` on pushes and pull requests using Linux/Node 22. It needs no project dependency installation or model credentials. Native-client tests skip when the required executable/profile is absent; a CI pass does not establish authenticated adapter or Commerce runtime compatibility. Check the actual hosted run before reporting CI as passing.
+
+See [architecture and roadmap](docs/architecture.md) for contracts and limitations. Remaining delivery work includes complete runtime acceptance, safe resume, and validation against a real Commerce runtime.
+
+## License
+
+AgenticCommerce is available under the [MIT License](LICENSE).

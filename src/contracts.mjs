@@ -2,6 +2,7 @@ import path from 'node:path';
 import { roles, securityAreas, workflows } from './workflows.mjs';
 import { validateSkillSelection } from './skills.mjs';
 import { validateChecks } from './tools.mjs';
+import { validateAcceptanceConfig } from './rework.mjs';
 
 export function requireValue(condition, message) {
   if (!condition) throw new Error(message);
@@ -39,10 +40,13 @@ export function validateConfig(config) {
   requireValue(Number.isInteger(config.budget?.maxTaskDispatches) && config.budget.maxTaskDispatches > 0, 'A positive task-dispatch budget is required.');
   requireValue(Number.isInteger(config.budget.maxReworkRounds) && config.budget.maxReworkRounds >= 0
     && config.budget.maxReworkRounds <= 2, 'This foundation supports a rework limit from 0 to 2.');
+  requireValue(config.budget.maxReworkRounds === 0 || ['feature', 'fix'].includes(config.workflow),
+    'Rework is available only for explicitly selected feature/fix workflows.');
   requireValue(config.budget.maxToolCallsPerTask === undefined || (Number.isInteger(config.budget.maxToolCallsPerTask)
     && config.budget.maxToolCallsPerTask >= 0 && config.budget.maxToolCallsPerTask <= 3), 'Tool calls per task must be between 0 and 3.');
   validateSkillSelection(config);
   validateChecks(config);
+  validateAcceptanceConfig(config);
   return config;
 }
 
