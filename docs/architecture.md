@@ -1,12 +1,51 @@
 # Architecture and roadmap
 
+AgenticCommerce separates **planning**, **bounded worker execution**, and **explicit local application**. The orchestrator owns the run; specialist roles return revision-bound artifacts, and a shared broker controls permitted tool calls.
+
+For commands and onboarding, start with the [README](../README.md). This document explains the components, handoffs, and evidence required at each boundary.
+
 ## Source and scope
 
 This project starts from the supplied **Commerce Agent Workflow Blueprint, draft v0.1**. Its first intended target is an existing Adobe Commerce PaaS checkout with a custom frontend. No Commerce checkout has been inspected or validated by this project yet.
 
 The blueprint's linked companion JSON and earlier starter were not imported. The request format here is an initial implementation contract, not a claim of compatibility with that absent contract. Private document-library URLs are deliberately excluded from public project files. Assertions about prior design validation belong to the supplied blueprint, not to this implementation's runtime verification.
 
+## System at a glance
+
+```mermaid
+flowchart TD
+    I["CLI request and source scope"] --> P["Planner: validate stages and budgets"]
+    P --> N["Plan with pending artifacts"]
+    P -. "Explicit run" .-> E["Executor / orchestrator<br/>Canonical run state"]
+    E -- "Revision-bound task inputs" --> A["Selected Codex, Copilot or Claude adapter"]
+    A -- "JSON results or broker requests" --> E
+    E -- "Validated portable calls" --> B["Scoped tool broker"]
+    B -- "Recorded tool results" --> E
+    E --> S["Saved artifacts, candidate and evidence"]
+    S -. "Separate explicit apply command" .-> G["Saved-chain and checkout guards"]
+    G -- "Passing guards" --> W["Write candidate to original checkout"]
+```
+
+**The arrows show ownership and handoffs.** Roles and model turns execute sequentially. Native model tools remain disabled; the orchestrator validates each portable broker request. Planning leaves artifacts pending, execution saves results, and application validates the saved evidence without rerunning workers or checks.
+
+## The agent team
+
+| Role | Responsibility | Primary handoff |
+| --- | --- | --- |
+| Orchestrator | Enforce scope, schedule stages, validate results, and maintain canonical state | Project profile, task inputs, and run records |
+| Business Analyst | Define observable behavior, assumptions, and open decisions | Requirements and acceptance criteria |
+| Technical Architect | Inspect supplied evidence and define the technical approach | Technical design or architecture findings |
+| Project Manager | Organize work, estimation assumptions, and closeout | Work plan, estimate or estimate gap, and delivery summary |
+| Developer | Investigate a defect or propose authorized existing-file replacements | Investigation or candidate implementation |
+| Code Reviewer | Independently assess the scoped candidate | Evidence-backed findings and finding dispositions |
+| QA | Describe reproduction and assess candidate coverage using available evidence | Reproduction, validation, and configured acceptance coverage |
+| Security | Assess unknown risk or review activated trust boundaries | Security findings or explicit review limits |
+
+**Each specialist has a role contract.** The selected workflow determines which roles participate. The PM owns planning and summary artifacts; the orchestrator retains scheduling, validation, and state ownership. Independent reviewer and QA results refer to the exact candidate revision.
+
 ## Implemented foundation
+
+### Workflow contracts and tools
 
 - `src/workflows.mjs`: eight roles and explicit workflow stage definitions.
 - `src/contracts.mjs`: request validation, dependency validation, scheduling, and a structural evidence-revision guard.
@@ -16,28 +55,53 @@ The blueprint's linked companion JSON and earlier starter were not imported. The
 - `src/integrations.mjs`: typed integration-register validation with distinct implementation, access, runtime, and evidence records.
 - `src/tools.mjs`: role-authorized frozen-context tools, patch validation, and explicitly configured candidate checks.
 - `src/tool-session.mjs`: broker record integrity, check-evidence validation, and synchronous saved-turn replay.
+
+### Source state and candidate application
+
 - `src/snapshot.mjs`: Git base/index and workspace fingerprints.
 - `src/store.mjs`: initial run persistence and snapshot reconciliation.
 - `src/context.mjs` and `src/worker-contract.mjs`: scoped source bundles, resolved artifact inputs, and independently validated worker results/citations.
 - `src/candidate.mjs`: validated existing-file replacement proposals, deterministic candidate identities, and reviewable Git patches.
 - `src/apply.mjs`: explicit, guarded local application with saved-chain validation and a write-ahead journal.
+
+### Worker execution and budgets
+
 - `src/codex.mjs` and `src/capabilities.mjs`: restricted Codex processes and an offline effective-tool probe.
 - `src/copilot.mjs` and `src/claude.mjs`: restricted Copilot and Claude Code processes and offline capability probes.
 - `src/platforms.mjs`: explicit adapter selection with no platform fallback.
 - `src/executor.mjs`: sequential role dispatch and orchestrator-owned execution state.
 - `src/timing.mjs`: uncalibrated step/route time ranges from stage type and scoped source metadata, separate from configurable hard deadlines.
+
+### Terminal entry points and reports
+
 - `bin/agentic-commerce.mjs`: local `skills`/`tools` catalogs, `plan`, `inspect`, bounded `run`, and explicit `apply` commands.
 - `bin/commerce`, `src/friendly-cli.mjs`, and `src/project-profile.mjs`: named Adobe workflow commands, inline setup and discovery questions, scoped project profiles, and checkout-bound latest-run selection.
 - `src/friendly-report.mjs`: readable report rendering and automatic terminal/private Markdown output selection.
 - `src/demo-project.mjs`: a fresh fictional Git checkout and saved read profile for presentations, without inference, fabricated run results, commits, or remotes.
 
+### Dispatch and handoffs
+
 The orchestrator creates canonical state. The planner never launches a worker, invokes a project runtime, or writes application files. Its outputs remain pending. The executor supports planning, review, and feature/fix patch proposals, resolving prerequisite artifacts to exact content hashes before each dispatch. Each role's model turns use fresh selected-platform processes, sequentially; the orchestrator services validated portable tool requests between turns. A topological wave remains a proposed dependency order, not proof of task execution or parallel safety.
 
-Each task records run/task identity, workflow, role, attempt, objective, input references, repository snapshot, path/environment/action scope, selected skill hashes, declared tools, expected output artifact types, and budget limits. Only the developer's implementation stage can plan `application.write`; its execution capability is `patch.propose` with optional read-only `patch.validate`. Investigation remains read-only. Candidate QA can receive `check.run` only for explicitly authorized configured checks. Without those commands its analysis remains static. Reviewers remain separate role contracts from implementation workers.
+Each task receives an explicit envelope:
+
+| Contract field | Recorded meaning |
+| --- | --- |
+| Identity | Run/task identity, workflow, role, and attempt |
+| Objective | The question or deliverable owned by this task |
+| Inputs | Exact input references, repository snapshot, and selected skill hashes |
+| Scope and capabilities | Permitted paths, environments, actions, and declared tools |
+| Outputs and limits | Expected artifact types and budget limits |
+
+Only the developer's implementation stage can plan `application.write`; its execution capability is `patch.propose` with optional read-only `patch.validate`. Investigation remains read-only. Candidate QA can receive `check.run` only for explicitly authorized configured checks. Without those commands its analysis remains static. Reviewers remain separate role contracts from implementation workers.
+
+### Completion and blockers
 
 Execution status and quality outcome remain separate. Planned artifacts have null revisions and pending status. Accepted worker outputs have content hashes and validated task/input identity; findings require citations within the supplied file manifest and line bounds, with line zero reserved for an empty file. Their conclusions still require judgment. A structural evidence-revision guard alone does not establish executed checks; broker command records carry the actual candidate-bound outcomes. Full application-delivery acceptance gates remain future work. A run finishes as `limited` or `findings`; a passing configured check does not establish complete application behavior.
 
 For the read-only `planning` route (including friendly discovery), a validated `blocked` result records prerequisite gaps rather than stopping downstream analysis. Required artifacts, citations and integration registers still pass the ordinary validators before any handoff. The original blocked outcome and its questions/limitations are preserved; subsequent work planning and security analysis receive the exact artifact revisions. A completed route containing blocked results has execution status `completed` and quality `findings`, with unresolved prerequisites highlighted in reports. This does not establish implementation readiness. Missing or invalid artifacts, failed checks, execution errors, cancellation, deadlines and budgets retain their stopping behavior. Review/feature/fix blockers still stop downstream dispatch.
+
+### Security activation and budgets
 
 Unknown security risk produces a security-assessment task. Declared authentication, authorization, tenant, customer/payment data, untrusted input, credentials, or external-trust concerns require the security role. A contradictory `not-required` assessment is rejected. This depends on accurate declared inputs; automatic risk detection is not implemented.
 
@@ -45,15 +109,27 @@ The dispatch budget covers all model turns, including continuations after portab
 
 ## Domain and platform selection
 
+### Terminal setup and discovery
+
 The friendly terminal entry point offers `commerce demo`, `commerce setup`, `commerce adobe discovery|review|fix|feature`, `commerce status|report`, and separate `commerce apply`. Demo preparation creates its own new temporary Git checkout with fictional notes and a standalone JavaScript source fixture, stages only those generated files as a comparison baseline, saves a read profile, and previews the normal planning route. It never starts agents or produces scripted agent results/token counts. Existing checkouts and old demo records are not overwritten; real discovery still uses the ordinary confirmed execution path.
 
 An ordinary interactive discovery command can begin without a profile, prompt for a checkout, complete the setup wizard, then continue the same command. Standalone setup remains available. Setup saves only the canonical checkout root, preferred platform, and exact readable file list in its Git metadata; it stores neither credentials nor write/test authorization. Explicit folder choices expand once with exclusions displayed; remembered files cannot become implicit directory scopes. Applicable repository instructions are also shown before consent. One-run source/platform overrides do not update the profile.
 
-Friendly discovery maps to the existing planning route, including its requirements/design/backlog and default unknown-security assessment. Interactive questions collect a focus unless supplied positionally, plus optional integrations and known gaps/questions. Their answers are bound into the ordinary saved request as unverified user-reported discovery context; they cannot expand scope, change authorization, or establish verified access/runtime evidence. Secrets must not be collected. Fix/feature commands prompt for a missing description and select existing replacement files for that run, then generate ordinary request contracts and invoke the same planner, executor, tools, candidate, and application guards. They authorize no project commands.
+Friendly discovery maps to the existing planning route, including its requirements/design/backlog and default unknown-security assessment. Interactive questions collect a focus unless supplied positionally, plus optional integrations and known gaps/questions. Their answers are bound into the ordinary saved request as unverified user-reported discovery context; they cannot expand scope, change authorization, or establish verified access/runtime evidence. Secrets must not be collected.
 
-`--preview` validates current source and prints the route without inference or a saved run. Preview, `--yes`, and `--json` do not start inline setup or ask discovery questions; an existing profile is required. `--yes` skips the displayed consent prompt but requires explicit replacement targets for mutations. JSON output remains machine-readable with scope/progress on stderr. Human workflow completion and `commerce report` render artifacts, integration gaps, findings, and reported usage. Automatic output prints the full report only when it is at most 6,000 UTF-8 bytes and 100 lines; otherwise it writes a private content-addressed `report-<hash>.md` under the saved run and prints a summary/path. `--output auto|terminal|file` overrides this selection for human workflow/report output and is incompatible with `--json`. Report files are derived local presentation artifacts, not authorization; they never overwrite application source or open an editor automatically. Native client skill or chat-command installation is not part of this entry point.
+Fix/feature commands prompt for a missing description and select existing replacement files for that run, then generate ordinary request contracts and invoke the same planner, executor, tools, candidate, and application guards. They authorize no project commands.
+
+### Preview and report output
+
+`--preview` validates current source and prints the route without inference or a saved run. Preview, `--yes`, and `--json` do not start inline setup or ask discovery questions; an existing profile is required. `--yes` skips the displayed consent prompt but requires explicit replacement targets for mutations. JSON output remains machine-readable with scope/progress on stderr.
+
+Human workflow completion and `commerce report` render artifacts, integration gaps, findings, and reported usage. Automatic output prints the full report only when it is at most 6,000 UTF-8 bytes and 100 lines; otherwise it writes a private content-addressed `report-<hash>.md` under the saved run and prints a summary/path. `--output auto|terminal|file` overrides this selection for human workflow/report output and is incompatible with `--json`. Report files are derived local presentation artifacts, not authorization; they never overwrite application source or open an editor automatically. Native client skill or chat-command installation is not part of this entry point.
+
+### Checkout-bound saved state
 
 Project profiles and latest-run pointers use bounded private JSON under `stateDirectory(root)`, reject symlink metadata and foreign roots, and never write application source. Latest means the most recent friendly dispatch, including a failed run; older runs require an explicit UUID selector. Reports can label saved evidence historical after checkout drift, while application retains its original freshness and saved-chain checks. The executable is used through a temporary PATH setting or its explicit path, without installing packages or changing shell profiles.
+
+### Independent domain and platform selectors
 
 `domain` (`generic` or `adobe-commerce`) and `platform` (`codex`, `copilot`, or `claude`) are independent of workflow. `claude` selects Claude Code. Explicit CLI selectors override request JSON; absent selectors default to generic/codex. Effective choices are normalized into the saved config before request hashing and copied into task/run identity. The existing plan `client` field remains an output alias for platform; execution rejects inconsistent aliases rather than silently selecting an adapter. Saved-plan inspection preserves its recorded choices.
 
@@ -63,11 +139,17 @@ The three platforms have distinct native-tool-disabled adapters and share the po
 
 ## Reusable skills and portable tools
 
+### Skill selection
+
 `node bin/agentic-commerce.mjs skills` and `node bin/agentic-commerce.mjs tools` list built-in metadata without model calls or repository inspection; `--domain` and `--platform` select the catalog context. Skills are standard module-relative `skills/<id>/SKILL.md` files. The loader accepts only its fixed built-in catalog, regular bounded UTF-8 files, and validated name/description frontmatter. It returns metadata without bodies for discovery and exact content hashes for revision integrity.
 
 For `adobe-commerce`, `commerce-project-discovery` applies to orchestrator/technical-architect tasks; `commerce-integration-discovery` applies to orchestrator, technical architect, business analyst, project manager, developer, and QA; `commerce-development` applies only to developer implementation; and `commerce-security-review` applies only to activated security tasks. `magento-module-style` is optional for developer implementation, and `commerce-performance-triage` is optional for technical architects/developers. Select optional IDs with request `skills` or repeated CLI `--skill` flags, whose values override JSON selections. Validation rejects unknown/duplicate IDs, Commerce skills in the generic domain, and explicit skills with no compatible stage in the selected workflow. There is no keyword routing, personal skill import, global installation, or native client skill configuration. Plan/task metadata binds selected skills and tool definitions; worker inputs include bodies only for matching roles/stages. Edited definitions invalidate old plans. Saved runs predating these contracts must be regenerated.
 
-The shared turn protocol is JSON with `kind`, `inputRevision`, and either `call` for a `tool` turn or `result` for a final `result` turn. Tool calls name one declared capability and arguments. The orchestrator validates turn identity, capability, arguments, and remaining budgets, records its result, then builds a fresh revision-bound continuation input. Worker text cannot add tools or replace authorization. Immutable per-turn input, response, tool-output, and usage records preserve the complete chain; application reconstructs that chain without replaying commands.
+### Broker turns and evidence
+
+The shared turn protocol is JSON with `kind`, `inputRevision`, and either `call` for a `tool` turn or `result` for a final `result` turn. Tool calls name one declared capability and arguments. The orchestrator validates turn identity, capability, arguments, and remaining budgets, records its result, then builds a fresh revision-bound continuation input. Worker text cannot add tools or replace authorization.
+
+Immutable per-turn input, response, tool-output, and usage records preserve the complete chain; application reconstructs that chain without replaying commands.
 
 The initial broker capabilities are:
 
@@ -82,11 +164,21 @@ Candidate-stage source tools see the exact candidate context; earlier stages see
 
 ## Integration discovery and handoff
 
+### Register contents
+
 The existing Adobe Commerce profile stage produces an additional typed `integration-register` artifact; generic profiles keep their original contract. Every downstream Commerce task directly references the exact profile artifacts, including the register, without adding a stage, model dispatch, or tool. The role-bound integration skill directs discovery and subsequent BA/TA/PM/developer/QA work; reviewer and security guidance consumes the carried artifact without loading that skill.
 
-The register records inspected coverage and its limits, identified systems and directional flows, ownership, contracts/mappings, acceptance criteria, and explicit unknowns/next actions with ownership and blocking status. It separates per-flow implementation status from per-environment access and runtime evidence for named flows. Missing scoped source supports only a not-observed conclusion within that scope. Known access requests, unknown access, incomplete implementation, and untested runtime remain separate facts.
+The register records inspected coverage and its limits, identified systems and directional flows, ownership, contracts/mappings, acceptance criteria, and explicit unknowns/next actions with ownership and blocking status. It keeps three kinds of readiness separate:
+
+| Dimension | Question | Evidence limit |
+| --- | --- | --- |
+| Implementation | What is observed for this flow in the supplied source? | Missing scoped source supports only a not-observed conclusion within that scope |
+| Environment access | What access is requested, unknown, or evidenced for this environment? | An access request does not establish verified access |
+| Runtime | What supplied evidence reports execution of the named flows? | Incomplete implementation, access, and untested runtime remain separate facts; historic reports do not establish current health |
 
 Evidence references the supplied context and retains known dates, environments, and revisions. A reported access verification or runtime outcome requires supporting evidence and a known date; an untested runtime has no check date or tested flows. Historic supplied reports remain reported evidence and never become checks executed by this workflow. Logical authentication/credential references describe what an integration needs without retrieving or storing secret values. Missing ownership/access/contract facts and incomplete/failed flows require explicit gaps and follow-up actions rather than a readiness claim. An empty inventory must explain what was not observed in the inspected scope.
+
+### Revision integrity and derived summaries
 
 Typed register validation and artifact hashing preserve these distinctions through requirements, design, backlog, implementation, QA, and summaries. They validate the structure/provenance of supplied evidence, not current ERP reachability or truthful external claims. The source broker remains sufficient: discovery performs no credential reads, live connections, or additional runtime checks. Such work needs separately authorized capabilities and evidence. New skill and artifact contracts invalidate earlier saved plans/runs.
 
@@ -96,9 +188,13 @@ The register schema revision is bound into the plan and task inputs. Report date
 
 ## Configured candidate checks
 
+### Authorization and command selection
+
 Feature/fix requests may supply up to three `checks` entries, each with a unique `id`, a nonempty `command` argv array, and optional `timeoutSeconds` from 1 to 60. `authorization.testExecution` must be true. The model can select only a configured ID, with no control over argv, cwd, or environment. Before candidate QA is dispatched, the orchestrator executes each configured check once automatically; broker `check.run` returns that cached result. A worker cannot omit a required check or silently repeat it. No configured checks means no project command runs, even when test execution is authorized.
 
 Optional `scope.writePaths` is a nonempty subset of the source scope. Implementation results, candidate construction, and `patch.validate` all enforce it, allowing tests and runtime metadata to be supplied as read-only context. The configured-check example protects its existing test this way. Without this field the original scope remains the replacement boundary.
+
+### Temporary workspace and evidence
 
 Each command runs from a fresh temporary workspace containing only frozen scoped source and applicable `AGENTS.md`. HOME and TMPDIR are separate temporary directories, and the environment is minimal. Dependencies, vendor trees, credentials, original project environment, and Warden/Commerce services are not copied or started. Commands use direct argv spawning without shell interpolation, bounded output/deadline, cancellation, and process-group termination. The configured command and source it executes must be trusted: these controls are not an operating-system sandbox and do not isolate filesystem or network access. They do not make a standalone fixture check representative of a complete Commerce runtime.
 
@@ -108,23 +204,35 @@ Checks that change, remove, or link any copied source input are blocked even wit
 
 ## Snapshot and storage semantics
 
+### Workspace identity
+
 A candidate identity hashes the canonical local repository root, HEAD (or null for an unborn branch), Git index entries, and sorted tracked/non-ignored untracked file names, modes, and contents. Deleted tracked files are represented. Source contents are hashed in memory, not copied into run records. Symlink targets are recorded without following their content. Ignored files and external symlink-target changes are outside this candidate definition; version relevant inputs before relying on them as review evidence. Submodules are explicitly unsupported.
 
 Snapshots are local identities, not portable commit hashes or an atomic filesystem snapshot. Generate them while the checkout is quiescent. The future executor needs an immutable checkout or isolated worktree for simultaneous review and QA.
+
+### Persistence and interruption
 
 Initial run files are created exclusively in a pending directory with restrictive permissions, then renamed together into the visible run directory. An interruption can leave an unpublished `.pending-*` directory. Execution creates its directory exclusively, writes immutable context/input/result files, and atomically replaces a canonical `state.json` whose event array grows at each transition. This single-execution boundary prevents a second writer or replay. An interrupted run can remain marked running and needs investigation, not automatic restart. `inspect` verifies the initial event/manifest digest, execution identity, and workspace fingerprint. This is not tamper-proof storage, power-loss durability, or worker resumption.
 
 ## Candidate proposals
 
+### 1. Validate replacements and freeze the candidate
+
 An authorized `feature` or `fix` run adds a replacement list to only the implementation result contract. Each entry has canonical `path`, `beforeHash`, and complete UTF-8 `content`. The orchestrator rejects aliases/traversal, files outside explicit scope, instruction files, duplicates, stale original hashes, no-op replacements, binary/lossy text, and candidate context above 64 KiB. Automatically included `AGENTS.md` files remain constraints. Existing files may become empty, but creation, deletion, renaming, and mode changes are not supported.
 
 The orchestrator constructs a new frozen context and computes a candidate bundle identity from the original repository snapshot, original context revision, complete candidate context, and sorted before/after change records. This is a virtual bundle, not a Git commit or full-workspace snapshot. The proposal run leaves the original checkout unchanged. Immutable `candidate.json` and `candidate.patch` are saved before downstream dispatch; state records their revision, patch digest, changed paths, and `proposed` status. Patch generation uses full replacement hunks with Git-quoted paths and explicit missing-newline markers, with no model-controlled commands or external diff process.
 
+### 2. Review the exact revision
+
 Review, QA, security, and summary receive the candidate context plus original contents/hashes for comparison. Direct prerequisite references also include requirements/design for features and reproduction/investigation for fixes; feature closeout includes the work plan. The task input binds both candidate identity and actual supplied contents. Citation validation uses only current candidate paths/hashes, so an original-source citation for a changed file is rejected. A blocked implementation must return no replacements, and no downstream candidate work runs.
+
+### 3. Rework only within the explicit limit
 
 `src/rework.mjs` defines the execution contract, per-attempt identities, typed acceptance/finding dispositions, cumulative candidate gates, and shared round derivation. With a positive explicit rework limit, actionable independent findings or executed check failures can return work to implementation. All candidate stages rerun sequentially on the new revision. Implementation replacements are validated against the previous candidate, then merged into a cumulative proposal against the original snapshot; reverting a file removes its cumulative replacement. A repeated or fully reverted candidate is refused. Every inherited independent finding requires an ordered disposition with current source citations from its originating role. Missing coverage, material blockers, malformed contracts, unavailable checks, cancellation, drift, and exhausted budgets do not authorize revision.
 
 Immutable first-attempt filenames are preserved; later stage/candidate/quality files use `.attempt-2` or `.attempt-3`. State keeps all candidate descriptors and gates, and reports distinguish historical gate evidence from an unassessed current candidate. Application derives the same required attempts from validated prior gates instead of trusting a saved task list. Changed execution contracts invalidate prior runs for application. No automatic worker or application resumption is added.
+
+### 4. Inspect the saved proposal
 
 `inspect` verifies the saved candidate identity and checks the saved patch digest against regeneration from that candidate. These are consistency checks within local trusted storage, not tamper-proof authorization. Patch application uses the separate explicit command described below. QA receives executed configured-check evidence when available and lists proposed checks/unverified criteria separately; completion stays limited/findings. Synthetic patch round-trip checks exercise path quoting, Unicode, empty contents, missing newlines, and Git executable-bit preservation.
 
@@ -132,9 +240,17 @@ A real Codex feature-proposal evaluation completed eight worker stages and produ
 
 ## Explicit local application
 
+### 1. Validate the saved chain
+
 `apply <saved-run> --check` performs read-only readiness validation. `apply <saved-run>` is the explicit instruction to update the original checkout. Neither invokes an AI client or project command. The run must be an authorized local feature/fix, completed in its canonical saved location, with current execution/workflow/domain/skill/tool contracts. Application reconstructs each task input and portable turn, exact cumulative dispatch/tool budgets, prerequisite artifacts, accepted result, candidate creation, artifact manifest, gates, usage totals, and quality outcome. The final candidate's implementation and every review/QA/security/summary result must be delivered without unresolved findings. Earlier rejected candidates remain historical evidence and cannot authorize the final candidate. Configured checks must have current successful evidence and configured criteria must have complete passing coverage; no checks means QA remains static analysis. Original-source findings remain in the run's quality outcome, and full delivery acceptance is not implied.
 
-The complete original snapshot, collected context, target preimages, and path ancestors must match. The initial profile refuses protected configuration/dependency/schema/migration targets, symlinks, multiply linked files, and special modes. An exclusive repository metadata lock coordinates application processes. Before the first write, a separate private journal stores original/replacement contents, modes, ownership, expected post snapshot, and ordered events. Replacements use exclusive same-directory temporary files, exact preimage/metadata checks, fsync, and rename; original permission bits/ownership are preserved. The index and unrelated staged, unstaged, and untracked content are never rewritten.
+### 2. Check the checkout and journal each write
+
+The complete original snapshot, collected context, target preimages, and path ancestors must match. The initial profile refuses protected configuration/dependency/schema/migration targets, symlinks, multiply linked files, and special modes. An exclusive repository metadata lock coordinates application processes.
+
+Before the first write, a separate private journal stores original/replacement contents, modes, ownership, expected post snapshot, and ordered events. Replacements use exclusive same-directory temporary files, exact preimage/metadata checks, fsync, and rename; original permission bits/ownership are preserved. The index and unrelated staged, unstaged, and untracked content are never rewritten.
+
+### 3. Verify the result and reconcile failures
 
 After applying all files, the complete workspace must equal a precomputed snapshot using only the candidate replacement hashes. A completed repeat is idempotent only when that post snapshot matches and overlaying the original hashes reconstructs the original snapshot. Journal targets and quality are checked against the saved candidate. Historical execution records remain immutable; `inspect` reports the separate application status and snapshot currency.
 

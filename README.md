@@ -1,25 +1,65 @@
 # AgenticCommerce
 
+[![CI](https://github.com/yelitzaaa/AgenticCommerce/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yelitzaaa/AgenticCommerce/actions/workflows/ci.yml)
+
 Coordinated developer workflows with optional Adobe Commerce guidance and **Codex as the default execution client**, plus Copilot and Claude Code adapters.
 
 AgenticCommerce takes a bounded development request through the relevant specialist roles: business analysis, architecture, planning, development, independent code review, QA, and security. An orchestrator owns routing and canonical run state.
 
-**Current status: planning, review, bounded patch proposals, configured checks, and explicit local application.** The CLI validates requests, generates task envelopes and dependency waves, fingerprints a Git workspace, and saves run records. `run` dispatches separate Codex, Copilot, or Claude Code processes against explicitly supplied source files. Feature/fix runs produce an unapplied patch and independent analysis of its candidate; `apply` can update its original checkout after validation. Reusable skills supply selected domain procedures, and an orchestrator-owned tool broker enforces scoped source, patch, and configured-check access. Codex has been exercised against its authenticated service; Copilot has been exercised with the installed native CLI and a synthetic local provider, with authenticated Copilot service execution still unverified. Claude Code is an initial, unverified native adapter: process fixtures do not establish native CLI or authenticated service compatibility. Completed runs report limited analysis or findings, never verified application delivery.
+**Current status: planning, review, bounded patch proposals, configured checks, and explicit local application.** Feature/fix runs save an unapplied patch with independent analysis of its candidate. A separate `apply` command can update the original checkout after validation. Completed runs report limited analysis or findings, never verified application delivery.
 
 For the limited pilot, start with the [pilot guide](docs/pilot.md): no-model onboarding, platform profiles, reviewed proposals, troubleshooting, and feedback. Linux/Node 22 is the pilot reference environment; macOS/Windows native worker execution remains unverified. Commerce runtime integration and live ERP validation are deferred. Explicit acceptance coverage and opt-in bounded rework are available; the new rework loop has fixture evidence rather than a live-service demonstration.
 
+## How a feature moves through the team
+
+```mermaid
+flowchart TD
+    O["Approved request and exact source files"] --> P["Project profile"]
+    P --> B["Requirements, design and work plan"]
+    B --> D["Implementation proposal"]
+    D --> C["Saved candidate patch"]
+    C --> V["Independent review and QA<br/>Security when activated"]
+    V --> R["Saved candidate and review/check evidence"]
+    R -. "Separate explicit apply command" .-> A["Validate saved run and checkout"]
+    A -- "Passing application guards" --> W["Apply candidate to original checkout"]
+```
+
+The arrows show artifact handoffs in the **feature** route. The orchestrator dispatches roles sequentially through the selected AI client, with reusable skills and a scoped tool broker. Configured checks run before QA only when explicitly authorized and supplied; otherwise QA is static analysis. An explicitly enabled rework limit permits up to two additional candidate rounds with fresh evidence.
+
+Planning, review, investigation, and other requests use their own [workflow routes](#workflows). The CLI validates the request, generates task envelopes and dependency waves, fingerprints the Git workspace, and saves run records; a planned stage is not evidence that it executed.
+
+| Step | What you receive | Effect on application source |
+| --- | --- | --- |
+| Preview or plan | Scope, roles, dependencies, and expected artifacts | No changes or model calls |
+| Run | Saved role artifacts; feature/fix runs also produce a candidate patch | Original checkout stays unchanged |
+| Apply | Validated candidate written to its original checkout | Requires the separate explicit command and passing saved-evidence/snapshot checks |
+
 ## Quick start
 
-Requires Node.js 22 or newer and Git. There are no dependencies to install.
+### 1. Preview without model calls
 
-Presenting the repository? Start the guided terminal demo:
+Requires Node.js 22 or newer and Git. No npm dependencies or global package installation are needed. Start with a preview that needs no AI client, authentication, or model calls:
 
 ```bash
+git clone https://github.com/yelitzaaa/AgenticCommerce.git
+cd AgenticCommerce
 export PATH="$PWD/bin:$PATH"
+commerce demo --preview
+```
+
+If you already have a checkout, start from its root and run the last two commands. This creates a fictional project and previews its workflow without running agents or producing an execution report.
+
+### 2. Try the guided demo
+
+For the guided terminal demo, run:
+
+```bash
 commerce demo
 ```
 
-It creates a fictional project, then offers guided discovery, a preview without model calls, or finish. Guided discovery asks a few questions and shows the scope before asking for permission to use real agents. The command uses the demo project directly; you do not need to change folders. To create and preview it immediately without questions, use `commerce demo --preview`. The [presenter walkthrough](docs/demo.md) includes a five-minute script, an optional live run/change proposal, and a saved-report fallback.
+It offers guided discovery, preview, or finish. Guided discovery asks a few questions and shows the scope before asking for permission to use real agents. Real execution requires a supported AI client and its authentication; see [platform setup](docs/adobe-commerce-workflow.md#1-choose-a-platform). The command uses the demo project directly; you do not need to change folders. The [presenter walkthrough](docs/demo.md) includes a five-minute script, an optional live run/change proposal, and a saved-report fallback.
+
+### 3. Use your own project
 
 To use your own Commerce project, enable the friendly command from this checkout and start discovery setup:
 
@@ -31,6 +71,8 @@ commerce adobe discovery
 The terminal asks for your Commerce checkout, AI platform, and a small approved source scope when setup is missing. It then asks what discovery should focus on, which integrations matter, and what gaps or questions you already know about. Review the scope, permissions, and platform usage notice before starting agents. On later runs, use the command from your Commerce checkout; `commerce setup` remains available to change remembered setup.
 
 Demo follow-up commands include `--repo` with the generated checkout, so you can run them from any folder. Without `--repo`, ordinary commands use your current checkout; they do not select the last demo automatically.
+
+### Read reports and scope permissions
 
 Results appear in the terminal when short. Longer reports are saved as private Markdown under the run's Git metadata, with a summary and file path printed in the terminal. You can read the latest report again or choose where it appears:
 
@@ -44,6 +86,8 @@ Discovery answers are saved as unverified user-reported context, not proof of ac
 
 For a no-model preview after setup, use `commerce adobe discovery --preview`. Preview and automation modes (`--yes` or `--json`) do not ask discovery questions or start inline setup; configure the project first. `--output auto|terminal|file` controls human reports on workflow runs and `commerce report`; it cannot be combined with `--json`.
 
+### Follow execution and timing
+
 Before execution, one concise confirmation shows the exact source, planned team, rough total estimate, permissions, and budgets. Add `--verbose` for per-step estimates, skills, available tools, and expected artifacts. During execution, actual worker turns, broker tool calls, saved artifacts, step outcomes, and reported token usage remain visible. Listed tools are permissions rather than evidence that a tool was called.
 
 Each step also shows a **rough, uncalibrated time range**, calculated from its type and the approved source size. These estimates are separate from hard deadlines. The friendly commands choose a total run deadline from the estimated upper range plus 30 seconds, bounded to 300–600 seconds; each step defaults to a 180-second deadline within the remaining run time. Override these with `--timeout-seconds 600 --step-timeout-seconds 240`. A timing notice appears when an estimated upper range exceeds the selected budget. Live activity reports validated model session/response events and approved source targets for tool calls; step completion reports actual elapsed time. No model reasoning or response text is printed by these activity events.
@@ -51,6 +95,8 @@ Each step also shows a **rough, uncalibrated time range**, calculated from its t
 Interactive terminal output uses bordered sections and a short line-by-line reveal. Each running step gets a clear numbered heading, worker and timing; native activity updates one loading line with elapsed time. Tool calls, tokens and the step outcome stay beneath that heading. Add `--verbose` to discovery or demo for the full runtime log, or `--no-animate` for immediate, static activity. Pipes and JSON output remain plain and immediate; token/progress messages stay on stderr.
 
 For a complete walkthrough against your own checkout, see [Use the Adobe Commerce workflow](docs/adobe-commerce-workflow.md): platform setup, request templates, integration discovery, token reporting, configured checks, and reviewed patch application.
+
+### Use an explicit request file
 
 The existing file-based interface remains available for explicit requests and configured checks:
 
@@ -84,6 +130,12 @@ The same selectors can be saved in request JSON:
 ```
 
 These fields accompany the existing request fields. CLI values override JSON. If omitted from both, defaults are `generic` and `codex`. Supported domains are `generic` and `adobe-commerce`; platform selectors are `codex`, `copilot`, and `claude` (Claude Code). Each platform selects its own adapter. There is no fallback to another platform. Planning and catalogs work without the selected platform's CLI or credentials; execution requires its adapter's prerequisites.
+
+| Platform | Execution evidence | Still unverified |
+| --- | --- | --- |
+| Codex (default) | Exercised against its authenticated service | Representative Commerce runtime compatibility |
+| Copilot | Installed native CLI exercised with a synthetic local provider | Authenticated Copilot service execution |
+| Claude Code | Deterministic process fixtures | Native CLI and authenticated service compatibility |
 
 Adobe Commerce guidance is adapted from the user's local agent setup: verify actual runtime/schema/frontend facts, use Warden guidance only for a verified Warden project, preserve separate developer/reviewer responsibilities, and examine relevant authorization/cache boundaries. Only common guidance and the selected role's guidance enter each worker input. This is project guidance, not proof of Adobe compatibility. Local Copilot agent files and skills are not automatically imported or executed.
 
