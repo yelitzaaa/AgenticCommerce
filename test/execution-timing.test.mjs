@@ -233,21 +233,26 @@ test('JSON preview retains an ordinary plan on stdout and sends rough timing and
   const { plan } = fixture(t);
   const root = plan.snapshot.root;
   await setup(root);
-  const preview = await commerce(root, ['adobe', 'discovery', '--preview', '--json',
-    '--timeout-seconds', '600', '--step-timeout-seconds', '240'], {
-    prompt: () => assert.fail('Preview must not ask questions.'),
-    execute: () => assert.fail('Preview must not dispatch.'),
-  });
-  assert.deepEqual(JSON.parse(preview.stdout), JSON.parse(JSON.stringify(preview.plan)));
-  assert.equal(JSON.parse(preview.stdout).config.workflow, 'planning');
-  assert.equal(Object.hasOwn(JSON.parse(preview.stdout), 'estimate'), false);
-  assert.equal((preview.stderr.match(/Estimated time:/g) ?? []).length, preview.plan.tasks.length);
-  assert.match(preview.stderr, /rough estimate; uncalibrated/);
-  assert.match(preview.stderr, /Estimated total:/);
-  assert.match(preview.stderr, /600s run deadline/);
-  assert.match(preview.stderr, /Step deadline: 4m maximum per step/);
-  assert.match(preview.stderr, /Estimates are separate from deadlines/);
-  assert.equal(preview.savedRun, undefined);
+  for (const verbose of [false, true]) {
+    await t.test(verbose ? 'verbose' : 'compact', async () => {
+      const preview = await commerce(root, ['adobe', 'discovery', '--preview', '--json',
+        '--timeout-seconds', '600', '--step-timeout-seconds', '240', ...(verbose ? ['--verbose'] : [])], {
+        prompt: () => assert.fail('Preview must not ask questions.'),
+        execute: () => assert.fail('Preview must not dispatch.'),
+      });
+      assert.deepEqual(JSON.parse(preview.stdout), JSON.parse(JSON.stringify(preview.plan)));
+      assert.equal(JSON.parse(preview.stdout).config.workflow, 'planning');
+      assert.equal(Object.hasOwn(JSON.parse(preview.stdout), 'estimate'), false);
+      assert.equal((preview.stderr.match(/Estimated time:/g) ?? []).length, verbose ? preview.plan.tasks.length : 0);
+      assert.match(preview.stderr, verbose ? /rough estimate; uncalibrated/ : /rough; uncalibrated/);
+      if (!verbose) assert.match(preview.stderr, /Add --verbose for per-step estimates/);
+      assert.equal((preview.stderr.match(/Estimated total:/g) ?? []).length, 1);
+      assert.match(preview.stderr, /600s run deadline/);
+      assert.match(preview.stderr, /Step deadline: 4m maximum per step/);
+      assert.match(preview.stderr, /Estimates are separate from deadlines/);
+      assert.equal(preview.savedRun, undefined);
+    });
+  }
 });
 
 test('demo preview menu forwards explicit run and step limits to its generated checkout', async (t) => {
